@@ -86,7 +86,14 @@ def run_config(cfg: Dict[str, str], pages: List[Dict[str, Any]], questions: List
         max_tokens=token_limit,
         overlap_tokens=settings.chunk_overlap_tokens,
     )
-    reranker = CrossEncoderReranker(model_name=cfg["reranker"], device=settings.embedding_device or None)
+    # Same reranker settings as the API (src/api/main.py); a config may override
+    # batch_size / early_exit_score to compare them.
+    reranker = CrossEncoderReranker(
+        model_name=cfg["reranker"],
+        device=settings.reranker_device or None,
+        batch_size=cfg.get("batch_size", settings.rerank_batch_size),
+        early_exit_score=cfg.get("early_exit_score", settings.rerank_early_exit_score),
+    )
 
     rows: List[Dict[str, Any]] = []
     with tempfile.TemporaryDirectory(prefix="rag_compare_") as tmp:

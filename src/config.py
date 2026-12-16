@@ -31,6 +31,15 @@ class Settings(BaseSettings):
     retrieval_mode: Literal["local", "grpc"] = "local"
     min_relevance_score: float = 0.35
     reranker_model: str = "BAAI/bge-reranker-v2-m3"
+    # 'cpu' | 'mps' | 'cuda' — empty lets sentence-transformers auto-pick
+    # (MPS on Apple Silicon, CPU in containers).
+    reranker_device: str = ""
+    # (query, passage) pairs scored per cross-encoder predict call.
+    rerank_batch_size: int = 8
+    # Early exit: stop scoring lower-ranked candidates once top_k chunks reach
+    # this relevance probability (0–1; the cross-encoder output goes through
+    # Sigmoid). Set above 1 (e.g. 1.1) to disable early exit entirely.
+    rerank_early_exit_score: float = 0.5
     hybrid_rrf_k: int = 60
     hybrid_candidate_top_k: int = 20
     rerank_top_k: int = 5

@@ -228,7 +228,12 @@ async def lifespan(app: FastAPI):
         logger.warning("Ingestion reconcile at startup failed: %s", e)
 
     # Cross-Encoder Reranker
-    reranker = CrossEncoderReranker(model_name=settings.reranker_model)
+    reranker = CrossEncoderReranker(
+        model_name=settings.reranker_model,
+        device=settings.reranker_device or None,
+        batch_size=settings.rerank_batch_size,
+        early_exit_score=settings.rerank_early_exit_score,
+    )
     app.state.reranker = reranker
 
     # 4. LLM client & RAG Generator
