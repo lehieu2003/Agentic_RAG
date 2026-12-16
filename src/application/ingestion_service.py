@@ -12,13 +12,14 @@ import logging
 import os
 import shutil
 from pathlib import Path
-from typing import Any, BinaryIO, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, BinaryIO, Dict, List, Optional, Tuple
 import unicodedata
 import uuid
 
 from src.config import settings
 from src.domain.exceptions import (
     DocumentExtractionError,
+    DocumentOwnedByConnectorError,
     DomainError,
     IndexingNotSupportedError,
     NotFoundError,
@@ -46,7 +47,10 @@ from src.storage.lineage_store import LineageStore
 
 logger = logging.getLogger(__name__)
 
-SUPPORTED_EXTENSIONS = {".pdf", ".docx", ".txt", ".png", ".jpg", ".jpeg"}
+if TYPE_CHECKING:
+    from src.storage.connector_store import ConnectorStore
+
+SUPPORTED_EXTENSIONS = {".pdf", ".docx", ".txt", ".html", ".png", ".jpg", ".jpeg"}
 
 
 @dataclass
@@ -63,6 +67,12 @@ class StoredUpload:
     duplicate: bool = False
     duplicate_of: Optional[str] = None
     original_filename: Optional[str] = None
+    # Lineage of where the bytes came from (UI upload unless a connector says otherwise).
+    source_type: str = "upload"
+    source_uri: Optional[str] = None
+    sync_job_id: Optional[uuid.UUID] = None
+    # (parent run id, parent job name) for the OpenLineage parent facet.
+    parent: Optional[Tuple[uuid.UUID, str]] = None
 
 
 def _sha256_file(path: Path) -> str:
@@ -85,6 +95,7 @@ class IngestionService:
         lineage: Optional[LineageStore] = None,
         archive: Optional[FileArchive] = None,
         emitter: Optional[LineageEmitter] = None,
+        connectors: Optional["ConnectorStore"] = None,
     ) -> None:
         """Wire the collaborators resolved from ``app.state``.
 
@@ -99,10 +110,12 @@ class IngestionService:
         self._lineage = lineage
         self._archive = archive
         self._emitter: LineageEmitter = emitter or NullEmitter()
+        self._connectors = connectors
 
     # ------------------------------------------------------------------ #
     # Internal helpers
     # ------------------------------------------------------------------ #
+
     def _registry(self) -> DocumentRegistry:
         """Version registry backed by the shared PostgreSQL pool."""
         if self._registry_obj is None:
@@ -130,6 +143,13 @@ class IngestionService:
             if cand.is_file() and unicodedata.normalize("NFC", cand.name) == safe_filename:
                 return cand
         return None
+
+    def _ensure_not_connector_owned(self, doc_name: str) -> None:
+        owner = self._connectors.owner_of(doc_name) if self._connectors is not None else None
+        if owner is not None:
+            raise DocumentOwnedByConnectorError(
+                f"'{doc_name}' is managed by connector '{owner}'; change or remove it at the source."
+            )
 
     # ------------------------------------------------------------------ #
     # Use-cases
@@ -164,6 +184,37 @@ class IngestionService:
         archive_path = self._file_archive().store(path, digest, ext)
         return self._process_stored_file(
             StoredUpload(doc_name, archive_path, digest, original_filename=path.name)
+        )
+
+    def ingest_connector_item(
+        self,
+        doc_name: str,
+        path: Path,
+        source_type: str,
+        uri: str,
+        sync_job_id: Optional[uuid.UUID],
+        parent: Optional[Tuple[uuid.UUID, str]] = None,
+        original_filename: Optional[str] = None,
+    ) -> UploadResponse:
+        """Ingest one item fetched by a connector as a new version of ``doc_name``.
+
+        Same failure-safe path as uploads (archive -> index next to live ->
+        commit -> switch), without the upload-only checks: no size limit and
+        no cross-name content dedup. Unchanged content returns ``already_exists``.
+        """
+        doc_name = unicodedata.normalize("NFC", doc_name)
+        ext = Path(doc_name).suffix.lower()
+        if ext not in SUPPORTED_EXTENSIONS:
+            raise UnsupportedFileTypeError(f"Unsupported file format: {ext}")
+        if self._retriever is None:
+            raise RetrievalError("Retriever service not initialized.")
+        digest = _sha256_file(path)
+        archive_path = self._file_archive().store(path, digest, ext)
+        return self._process_stored_file(
+            StoredUpload(
+                doc_name, archive_path, digest, original_filename=original_filename or path.name,
+                source_type=source_type, source_uri=uri, sync_job_id=sync_job_id, parent=parent,
+            )
         )
 
     def start_ingestion_job(
@@ -271,6 +322,7 @@ class IngestionService:
         """
         raw_filename = Path(filename).name if filename else "uploaded_document"
         safe_filename = unicodedata.normalize("NFC", raw_filename)
+        self._ensure_not_connector_owned(safe_filename)
         ext = Path(safe_filename).suffix.lower()
         if ext not in SUPPORTED_EXTENSIONS:
             raise UnsupportedFileTypeError(
@@ -319,6 +371,10 @@ class IngestionService:
                                         duplicate_of=safe_filename)
             else:
                 other = registry.find_active_by_hash(digest)
+                if other is not None and self._connectors is not None and self._connectors.owner_of(other.doc_name):
+                    # Never record a user's upload as a copy of a connector document:
+                    # the connector may delete it when the source does.
+                    other = None
                 if other is not None and other.doc_name in active_docs_norm:
                     self._record_skipped(safe_filename)
                     return StoredUpload(safe_filename, target_path, digest, duplicate=True,
@@ -352,10 +408,10 @@ class IngestionService:
                     StoredUpload(doc_name, stored.path, stored.sha256, duplicate=True, duplicate_of=doc_name)
                 )
 
-            source_uri = str(stored.path)
-            source_id = lineage.upsert_source("upload", source_uri, stored.original_filename)
-            run_id = lineage.start_run(doc_name, source_id)
-            self._emitter.run_started(run_id, doc_name, source_uri)
+            source_uri = stored.source_uri or str(stored.path)
+            source_id = lineage.upsert_source(stored.source_type, source_uri, stored.original_filename)
+            run_id = lineage.start_run(doc_name, source_id, stored.sync_job_id)
+            self._emitter.run_started(run_id, doc_name, source_uri, parent=stored.parent)
 
             version = None
             try:
@@ -393,10 +449,10 @@ class IngestionService:
                     lineage.finish_run(run_id, "failed", error=detail)
                 except Exception as log_err:
                     logger.warning("Could not record failed run %s: %s", run_id, log_err)
-                self._emitter.run_failed(run_id, doc_name, source_uri, detail)
+                self._emitter.run_failed(run_id, doc_name, source_uri, detail, parent=stored.parent)
                 raise
 
-            self._emitter.run_completed(run_id, doc_name, source_uri, committed)
+            self._emitter.run_completed(run_id, doc_name, source_uri, committed, parent=stored.parent)
             self._switch_live(doc_name, stored.path, previous)
 
         if quality.warnings:
@@ -423,28 +479,45 @@ class IngestionService:
             logger.warning("Could not remove chunks of '%s' v%s: %s", doc_name, version, e)
 
     def reconcile(self) -> Dict[str, int]:
-        """Repair state left by a crash (run at startup, single worker).
+        """Repair state left by a crashed process (API or worker startup).
 
-        Marks ``running`` ingestion runs failed and removes index entries that
-        are not the active version of a document: uncommitted versions,
-        chunks of deleted documents, and legacy chunks of documents that now
-        have a registered version. Legacy chunks of never-registered
-        documents are kept.
+        For every document with a ``running`` run or with index entries that
+        are not its active version, and only while no other process holds the
+        document's lock (holding it means "working on it right now"): mark its
+        running runs failed and remove uncommitted versions, chunks of deleted
+        documents, and legacy chunks of documents that now have a registered
+        version. Legacy chunks of never-registered documents are kept.
         """
-        stale = self._lineage_store().fail_stale_runs()
-        active = self._registry().active_versions()
-        orphans = set()
+        lineage, registry = self._lineage_store(), self._registry()
+        indexed: Dict[str, set] = {}
         for doc_name, version in self._retriever.get_indexed_versions():
-            name = unicodedata.normalize("NFC", doc_name or "")
-            current = active.get(name)
-            if (current is not None and version != current) or (current is None and version is not None):
-                orphans.add((doc_name, version))
-        for doc_name, version in orphans:
-            self._safe_delete_version(doc_name, version)
-        if stale or orphans:
+            indexed.setdefault(doc_name or "", set()).add(version)
+        snapshot = registry.active_versions()
+
+        def orphans_of(doc_name: str, active: Dict[str, int]) -> set:
+            current = active.get(unicodedata.normalize("NFC", doc_name))
+            versions = indexed.get(doc_name, set())
+            if current is None:
+                return {v for v in versions if v is not None}
+            return {v for v in versions if v != current}
+
+        candidates = lineage.running_doc_names() | {d for d in indexed if orphans_of(d, snapshot)}
+        stale = removed = 0
+        for doc_name in sorted(candidates):
+            with registry.try_document_lock(unicodedata.normalize("NFC", doc_name)) as locked:
+                if not locked:
+                    continue  # another process is ingesting it right now
+                stale += lineage.fail_stale_runs(doc_name)
+                # Re-read under the lock: a version may have been committed since the snapshot.
+                latest = registry.latest_active(unicodedata.normalize("NFC", doc_name))
+                active = {unicodedata.normalize("NFC", doc_name): latest.version} if latest else {}
+                for version in orphans_of(doc_name, active):
+                    self._safe_delete_version(doc_name, version)
+                    removed += 1
+        if stale or removed:
             logger.warning("Ingestion reconcile: %d stale run(s) failed, %d orphan version(s) removed",
-                           stale, len(orphans))
-        return {"stale_runs": stale, "orphan_versions": len(orphans)}
+                           stale, removed)
+        return {"stale_runs": stale, "orphan_versions": removed}
 
     def _extract_and_chunk(self, path: Path, doc_name: str, original_filename: Optional[str]):
         try:
@@ -504,6 +577,7 @@ class IngestionService:
 
         active_docs = self._retriever.get_indexed_doc_names() if self._retriever is not None else set()
         active_docs_norm = {unicodedata.normalize("NFC", d) for d in active_docs}
+        owners = self._connectors.connector_doc_names() if self._connectors is not None else {}
 
         files: List[FileSummary] = []
         for f in sorted(upload_dir.iterdir(), key=lambda p: p.name.lower()):
@@ -521,6 +595,7 @@ class IngestionService:
                         size_bytes=stat.st_size,
                         uploaded_at=datetime.fromtimestamp(stat.st_mtime, tz=timezone.utc).isoformat(),
                         file_type=f.suffix.lower(),
+                        connector=owners.get(norm_name),
                     )
                 )
         return files
@@ -563,27 +638,11 @@ class IngestionService:
         return self._registry().summary()
 
     def delete_document(self, filename: str) -> Dict[str, Any]:
-        """Delete a document everywhere: vectors, BM25, and the served file.
-
-        Runs under the per-document lock, so it never interleaves with an
-        in-flight update (which would otherwise re-publish the document).
-        The archived versions and chunk records stay for lineage.
-        """
-        raw_name = Path(filename).name
-        safe_filename = unicodedata.normalize("NFC", raw_name)
-
-        with self._registry().document_lock(safe_filename):
-            file_path = self._resolve_file(safe_filename)
-
-            deleted_chunks = 0
-            if self._retriever is not None:
-                deleted_chunks = self._retriever.delete_by_doc_name(safe_filename)
-
-            file_existed = file_path is not None
-            if file_path is not None:
-                file_path.unlink(missing_ok=True)
-            self._registry().mark_deleted(safe_filename)
-
+        """Delete an uploaded document everywhere (refused for connector documents)."""
+        safe_filename = unicodedata.normalize("NFC", Path(filename).name)
+        self._ensure_not_connector_owned(safe_filename)
+        file_existed = self._resolve_file(safe_filename) is not None
+        deleted_chunks = self.remove_document(safe_filename)
         return {
             "status": "success",
             "filename": safe_filename,
@@ -591,6 +650,22 @@ class IngestionService:
             "chunks_removed": deleted_chunks,
             "message": f"Đã xoá hoàn toàn tài liệu '{safe_filename}' khỏi hệ thống."
         }
+
+    def remove_document(self, doc_name: str) -> int:
+        """Remove a document from vectors, BM25 and the served files; keep lineage.
+
+        Runs under the per-document lock, so it never interleaves with an
+        in-flight update (which would otherwise re-publish the document).
+        Notifies ``index_changed`` so other processes drop it from BM25.
+        """
+        doc_name = unicodedata.normalize("NFC", doc_name)
+        with self._registry().document_lock(doc_name):
+            file_path = self._resolve_file(doc_name)
+            deleted_chunks = self._retriever.delete_by_doc_name(doc_name) if self._retriever is not None else 0
+            if file_path is not None:
+                file_path.unlink(missing_ok=True)
+            self._registry().mark_deleted(doc_name)
+        return deleted_chunks
 
 
 __all__ = ["IngestionService", "SUPPORTED_EXTENSIONS"]

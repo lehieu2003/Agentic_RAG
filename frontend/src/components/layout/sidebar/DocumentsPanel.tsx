@@ -199,12 +199,22 @@ const DocumentsPanel: React.FC<DocumentsPanelProps> = ({
                     >
                       {file.filename}
                     </span>
-                    <span className="text-[10px] text-zinc-500 font-mono">
+                    <span className="text-[10px] text-zinc-500 font-mono flex items-center gap-1.5">
                       {formatFileSize(file.size)}
+                      {file.connector && (
+                        <span
+                          data-testid="connector-badge"
+                          title="Quản lý bởi nguồn dữ liệu: sửa hoặc xoá ở nguồn"
+                          className="px-1 py-px rounded bg-violet-500/10 border border-violet-500/20 text-violet-300"
+                        >
+                          {file.connector}
+                        </span>
+                      )}
                     </span>
                   </div>
                 </div>
 
+                {!file.connector && (
                 <button
                   type="button"
                   onClick={(e) => {
@@ -217,6 +227,7 @@ const DocumentsPanel: React.FC<DocumentsPanelProps> = ({
                 >
                   <Trash2 className="w-3.5 h-3.5" />
                 </button>
+                )}
               </div>
             ))
           )}

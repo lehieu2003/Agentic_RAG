@@ -1,7 +1,8 @@
 """Pydantic data models for Document Q&A Assistant."""
 
 from enum import Enum
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
+from uuid import UUID
 from pydantic import BaseModel, Field
 
 
@@ -104,6 +105,7 @@ class FileSummary(BaseModel):
     size_bytes: int
     uploaded_at: str
     file_type: str
+    connector: Optional[str] = None  # set when a connector manages the document
 
 
 class DocumentChunk(BaseModel):
@@ -212,6 +214,9 @@ class LineageChunk(BaseModel):
     source_type: Optional[str] = None
     source_uri: Optional[str] = None
     original_name: Optional[str] = None
+    # Set when a connector sync ingested this version (None for uploads).
+    sync_job_id: Optional[str] = None
+    connector: Optional[str] = None
 
 
 class MessageLineage(BaseModel):
@@ -288,3 +293,81 @@ class BatchDeleteSessionsRequest(BaseModel):
 
     session_ids: List[str] = Field(default_factory=list, description="Danh sách ID các phiên cần xoá")
 
+
+
+# --------------------------------------------------------------------------- #
+# Connectors (multi-source incremental ingestion)
+# --------------------------------------------------------------------------- #
+ConnectorKind = Literal["folder", "s3", "web"]
+ItemStatus = Literal["active", "deleted", "failed", "unsupported"]
+JobStatus = Literal["queued", "running", "succeeded", "partial", "failed"]
+
+
+class Connector(BaseModel):
+    """A configured document source (config never holds secrets)."""
+
+    id: int
+    name: str
+    kind: ConnectorKind
+    config: Dict[str, Any]
+    schedule_minutes: Optional[int] = None
+    enabled: bool = True
+    created_at: str
+    last_synced_at: Optional[str] = None
+
+
+class ConnectorItem(BaseModel):
+    """What the last sync knew about one item of a connector."""
+
+    connector_id: int
+    item_key: str
+    doc_name: str
+    fingerprint: Optional[str] = None
+    attempted_fingerprint: Optional[str] = None
+    sha256: Optional[str] = None
+    status: ItemStatus
+    last_error: Optional[str] = None
+
+
+class SyncJob(BaseModel):
+    """One queued/running/finished sync (or delete) of a connector."""
+
+    id: UUID
+    connector_id: int
+    kind: Literal["sync", "delete"]
+    trigger: Literal["schedule", "manual"]
+    retry_failed: bool = False
+    status: JobStatus
+    counts: Dict[str, int] = Field(default_factory=dict)
+    error: Optional[str] = None
+    worker_id: Optional[str] = None
+    queued_at: str
+    started_at: Optional[str] = None
+    finished_at: Optional[str] = None
+    heartbeat_at: Optional[str] = None
+
+
+class ConnectorCreate(BaseModel):
+    name: str
+    kind: ConnectorKind
+    config: Dict[str, Any] = Field(default_factory=dict)
+    schedule_minutes: Optional[int] = Field(default=None, gt=0)
+    enabled: bool = True
+
+
+class ConnectorUpdate(BaseModel):
+    """Only fields present in the request body are changed (``schedule_minutes: null`` = manual only)."""
+
+    enabled: Optional[bool] = None
+    schedule_minutes: Optional[int] = Field(default=None, gt=0)
+    config: Optional[Dict[str, Any]] = None
+
+
+class ConnectorOut(Connector):
+    last_job: Optional[SyncJob] = None
+    item_count: Optional[int] = None
+
+
+class SyncJobList(BaseModel):
+    items: List[SyncJob]
+    total: int

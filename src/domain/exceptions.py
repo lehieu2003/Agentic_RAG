@@ -64,3 +64,23 @@ class NotFoundError(DomainError):
 
     status_code = 404
     default_detail = "Resource not found."
+
+
+class ConflictError(DomainError):
+    """Request conflicts with the current state (duplicate name, job already active)."""
+
+    status_code = 409
+    default_detail = "Request conflicts with the current state."
+
+
+class DocumentOwnedByConnectorError(ConflictError):
+    """The document is managed by a connector; change it at the source."""
+
+    default_detail = "This document is managed by a connector; change it at the source."
+
+
+class InvalidConnectorError(DomainError):
+    """Connector definition is invalid or its source cannot be reached."""
+
+    status_code = 422
+    default_detail = "Invalid connector configuration."

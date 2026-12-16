@@ -13,6 +13,8 @@ import type {
   SessionSummary,
   SessionListResponse,
   SessionDetailResponse,
+  ConnectorInfo,
+  SyncJobInfo,
 } from '../types';
 
 const API_BASE = '/api/v1';
@@ -321,4 +323,20 @@ export function getDocumentStreamUrl(filename: string, page?: number): string {
   const encodedName = encodeURIComponent(filename);
   const pageHash = page ? `#page=${page}` : '';
   return `${API_BASE}/files/${encodedName}${pageHash}`;
+}
+
+/**
+ * Configured document sources with their most recent sync job.
+ */
+export async function listConnectors(): Promise<ConnectorInfo[]> {
+  const res = await fetch(`${API_BASE}/connectors`);
+  return handleResponse<ConnectorInfo[]>(res);
+}
+
+/**
+ * Queue a manual sync (also retries items that failed before).
+ */
+export async function syncConnector(id: number): Promise<SyncJobInfo> {
+  const res = await fetch(`${API_BASE}/connectors/${id}/sync`, { method: 'POST' });
+  return handleResponse<SyncJobInfo>(res);
 }

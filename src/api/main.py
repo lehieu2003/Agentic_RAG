@@ -4,7 +4,8 @@ import logging
 import os
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import List
+import unicodedata
+from typing import Dict, List
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -26,6 +27,8 @@ from src.retrieval.local import LocalRetriever
 from src.retrieval.reranker import CrossEncoderReranker
 from src.lineage.openlineage_emitter import build_emitter
 from src.application.ingestion_service import IngestionService
+from src.application.bootstrap import build_embedding_model, build_vector_store
+from src.application.index_listener import IndexChangeListener
 from src.storage.db import create_pool
 from src.storage.document_registry import DocumentRegistry
 from src.storage.lineage_store import LineageStore
@@ -77,6 +80,29 @@ def _chunks_from_points(points) -> List[DocumentChunk]:
         for p in points
         if p.payload and p.payload.get("text")
     ]
+
+
+def _active_chunks(chunks: List[DocumentChunk], active: Dict[str, int]) -> List[DocumentChunk]:
+    """Chunks of each document's active version, plus legacy chunks of never-registered documents.
+
+    Qdrant can briefly hold other versions (an ingest between commit and switch-over, or one a
+    crashed worker left for reconcile); those must not reach BM25. Mirrors ``reconcile``.
+    """
+    kept = []
+    for c in chunks:
+        version = (c.metadata or {}).get("doc_version")
+        current = active.get(unicodedata.normalize("NFC", c.doc_name))
+        if (current is not None and version == current) or (current is None and version is None):
+            kept.append(c)
+    return kept
+
+
+def _rebuild_bm25(bm25_retriever: BM25Retriever, vector_store: QdrantVectorStore, registry) -> None:
+    """Rebuild BM25 from the vector store and swap it in (after missed notifications)."""
+    active = registry.active_versions()
+    chunks = _chunks_from_points(_scroll_all_points(vector_store.client, settings.qdrant_collection))
+    fresh = BM25Retriever(_active_chunks(chunks, active))
+    bm25_retriever.chunks, bm25_retriever.bm25 = fresh.chunks, fresh.bm25
 
 
 def _seed_bm25_retriever(
@@ -162,23 +188,12 @@ async def lifespan(app: FastAPI):
     app.state.ocr_engine = OcrEngine()
 
     # 2. Vector Store & Embedding Model
-    app.state.embedding_model = EmbeddingModel(
-        settings.embedding_model,
-        device=settings.embedding_device or None,
-        max_seq_length=settings.embedding_max_seq_length,
-        batch_size=settings.embedding_batch_size,
-    )
+    app.state.embedding_model = build_embedding_model(settings)
     chunk_token_limit = get_chunk_token_limit(
         app.state.embedding_model.max_seq_length,
         settings.chunk_size_tokens,
     )
-    app.state.vector_store = QdrantVectorStore(
-        storage_path=settings.qdrant_path,
-        collection_name=settings.qdrant_collection,
-        vector_size=app.state.embedding_model.dimension,
-        url=settings.qdrant_url if settings.qdrant_url else None,
-        api_key=settings.qdrant_api_key if settings.qdrant_api_key else None
-    )
+    app.state.vector_store = build_vector_store(settings, app.state.embedding_model.dimension)
 
     # 3. Dense & Sparse Hybrid Retriever initialization
     if settings.retrieval_mode == "grpc":
@@ -208,6 +223,16 @@ async def lifespan(app: FastAPI):
         chunk_token_limit=chunk_token_limit,
     )
 
+    # Follow index changes committed by other processes (the sync worker).
+    app.state.index_listener = IndexChangeListener(
+        app.state.db_pool.conninfo,
+        DocumentRegistry(app.state.db_pool),
+        app.state.vector_store,
+        bm25_retriever,
+        on_reconnect=lambda: _rebuild_bm25(
+            bm25_retriever, app.state.vector_store, DocumentRegistry(app.state.db_pool)),
+    )
+
     # Hybrid Retriever combining dense and sparse via RRF
     hybrid_retriever = HybridRetriever(
         dense_retriever=dense_retriever,
@@ -217,7 +242,8 @@ async def lifespan(app: FastAPI):
     app.state.retriever = hybrid_retriever
 
     # Repair what a crash mid-ingestion left behind: runs stuck in 'running',
-    # chunks of uncommitted versions. Single-worker assumption (see docs).
+    # chunks of uncommitted versions. Documents another process (the sync worker) is
+    # ingesting right now are skipped via their advisory lock.
     try:
         IngestionService(
             retriever=hybrid_retriever,
@@ -226,6 +252,10 @@ async def lifespan(app: FastAPI):
         ).reconcile()
     except Exception as e:
         logger.warning("Ingestion reconcile at startup failed: %s", e)
+
+    # Start following index changes only after reconcile, so its first rebuild cannot race
+    # the orphan cleanup above.
+    app.state.index_listener.start()
 
     # Cross-Encoder Reranker
     reranker = CrossEncoderReranker(
@@ -276,6 +306,7 @@ async def lifespan(app: FastAPI):
         yield
     finally:
         # Proper resource cleanup
+        app.state.index_listener.stop()
         if hasattr(app.state, "vector_store") and app.state.vector_store is not None:
             try:
                 app.state.vector_store.close()

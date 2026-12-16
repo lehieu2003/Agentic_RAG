@@ -163,6 +163,14 @@ Thay vì cắt chuỗi thô theo số ký tự cứng nhắc (khiến từ hoặ
 
 ---
 
+### 3.4. Nạp đa nguồn tăng dần (Connectors, Sync Worker)
+
+- **Mô hình**: `connectors` (nguồn đã khai báo, config không chứa bí mật), `connector_items` (mỗi item: `doc_name` = `<connector>__<key>`, `fingerprint` đã nạp thành công, `attempted_fingerprint`, trạng thái `active|deleted|failed|unsupported`), `sync_jobs` (hàng đợi: `queued → running → succeeded|partial|failed`, `counts`, `heartbeat_at`, `worker_id`). Unique index một phần đảm bảo mỗi connector có tối đa một job đang chờ/chạy.
+- **Worker** (`python -m src.worker`, service `worker` trong compose): mỗi vòng `fail_stale` (job mất heartbeat > 5 phút), `enqueue_due` (theo `schedule_minutes`, đồng hồ DB), rồi claim một job bằng `UPDATE … WHERE id = (SELECT … FOR UPDATE SKIP LOCKED LIMIT 1)`. Heartbeat 30 giây ở luồng nền; SIGTERM chạy nốt job hiện tại rồi dừng.
+- **Thuật toán sync** (`SyncRunner`): liệt kê nguồn → item mới/đổi fingerprint được tải về với `previous_fingerprint` (web dùng conditional GET) → `ingest_connector_item` (cùng pipeline với upload: version, SHA-256, chunk, lineage, khoá advisory theo tài liệu). Item lỗi giữ `attempted_fingerprint` và không bị thử lại tự động cho tới khi nguồn đổi hoặc sync thủ công (`retry_failed`). Item vắng mặt bị xoá khỏi index; nếu nguồn trả rỗng mà trước đó có item, sync thất bại và không xoá gì (trừ `allow_empty`).
+- **Đồng bộ chỉ mục giữa tiến trình**: commit phiên bản/xoá tài liệu phát `pg_notify('index_changed', doc_name)` trong cùng transaction; `IndexChangeListener` trong API nạp lại chunk của phiên bản active từ Qdrant vào BM25; mất kết nối thì rebuild toàn bộ.
+- **Lineage**: job OpenLineage `sync_<connector>` (START/COMPLETE/FAIL, `outputStatistics.rowCount` = added + updated), mỗi `ingest_document` con mang `ParentRunFacet`.
+
 ## 4. Tầng lưu trữ & Cơ sở dữ liệu Vector (Storage & Vector Database)
 
 ### 4.1. Lưu trữ file gốc bền vững (`data/uploads/`)
@@ -425,6 +433,16 @@ Cùng pipeline với `/query`, nhưng trả về **Server-Sent Events** để UI
     ]
   }
   ```
+
+#### Connectors & sync jobs
+| Endpoint | Mô tả |
+|---|---|
+| `POST /api/v1/connectors` | Tạo nguồn (`name` dạng `[a-z0-9-]`, `kind`, `config`, `schedule_minutes`); kiểm tra nguồn một lần, trả `item_count`. 409 nếu trùng tên, 422 nếu config sai/có trường lạ. |
+| `GET /api/v1/connectors` | Danh sách kèm `last_job`. |
+| `PATCH /api/v1/connectors/{id}` | Đổi `enabled`, `schedule_minutes`, tuỳ chọn không định danh; trường định danh → 422. |
+| `DELETE /api/v1/connectors/{id}` | 202, xếp job `delete` gỡ toàn bộ tài liệu của nguồn. |
+| `POST /api/v1/connectors/{id}/sync` | 202, xếp job sync thủ công (`retry_failed`); 409 khi đang có job hoặc nguồn bị tắt. |
+| `GET /api/v1/connectors/{id}/jobs`, `GET /api/v1/sync-jobs/{id}` | Lịch sử và chi tiết job. |
 
 ### 8.2. Kiến trúc Microservice qua gRPC (`proto/retrieval.proto`)
 Khi chuyển biến môi trường `RETRIEVAL_MODE=grpc`, module Retrieval được tách thành microservice độc lập chạy trên cổng `50051`:

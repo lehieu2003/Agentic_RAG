@@ -3,7 +3,11 @@
 #   - migrate:  one-shot `alembic upgrade head`, runs before the API starts
 #   - qdrant:   vector database (REST :6333, gRPC :6334, dashboard
 #               http://localhost:6333/dashboard)
+#   - s3:       SeaweedFS S3-compatible object store on :8333 (demo source for the
+#               `s3-docs` connector; MinIO's community images are no longer published)
+#   - s3-init:  one-shot: creates bucket `rag-docs`
 #   - api:      FastAPI backend on :8000, talks to the qdrant service
+#   - worker:   runs connector sync jobs (Postgres queue) and scheduled syncs
 #   - frontend: nginx serving the built SPA on :8080, proxying /api -> api:8000
 #   - marquez / marquez-web (profile `lineage`): OpenLineage backend on :5000
 #               and lineage UI on :3000. Enable with
@@ -18,6 +22,21 @@
 # Models run on CPU inside the container (no Apple GPU/MPS in Linux VMs).
 
 x-database-url: &database-url postgresql://rag:rag@postgres:5432/rag
+
+# Dev-only defaults; override S3_ACCESS_KEY / S3_SECRET_KEY in the shell or .env.
+x-s3-env: &s3-env
+  S3_ACCESS_KEY: ${S3_ACCESS_KEY:-ragdev}
+  S3_SECRET_KEY: ${S3_SECRET_KEY:-ragdev-secret}
+
+x-app-env: &app-env
+  DATABASE_URL: *database-url
+  UPLOAD_DIR: /data/uploads
+  SOURCES_ROOT: /sources
+  # Overrides .env (which points at localhost for host-side development).
+  QDRANT_URL: http://qdrant:6333
+  QDRANT_API_KEY: ""
+  HF_HOME: /data/hf-cache
+  <<: *s3-env
 
 services:
   postgres:
@@ -49,6 +68,48 @@ services:
       - qdrant-data:/qdrant/storage
     restart: unless-stopped
 
+  s3:
+    image: chrislusf/seaweedfs:4.58
+    environment: *s3-env
+    # The S3 identity file is written from the env vars, so no credentials live in git.
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - >-
+        printf '{"identities":[{"name":"rag","credentials":[{"accessKey":"%s","secretKey":"%s"}],"actions":["Admin","Read","List","Tagging","Write"]}]}'
+        "$$S3_ACCESS_KEY" "$$S3_SECRET_KEY" > /etc/seaweedfs-s3.json
+        && exec /entrypoint.sh server -dir=/data -s3 -s3.config=/etc/seaweedfs-s3.json
+    ports:
+      - "8333:8333"
+    volumes:
+      - s3-data:/data
+    restart: unless-stopped
+
+  s3-init:
+    build: .
+    environment: *s3-env
+    command:
+      - python
+      - -c
+      - |
+        import os, time, boto3
+        s3 = boto3.client("s3", endpoint_url="http://s3:8333", region_name="us-east-1",
+                          aws_access_key_id=os.environ["S3_ACCESS_KEY"],
+                          aws_secret_access_key=os.environ["S3_SECRET_KEY"])
+        for attempt in range(60):
+            try:
+                if "rag-docs" not in [b["Name"] for b in s3.list_buckets()["Buckets"]]:
+                    s3.create_bucket(Bucket="rag-docs")
+                print("bucket rag-docs ready")
+                break
+            except Exception as e:
+                print("waiting for s3:", e)
+                time.sleep(2)
+        else:
+            raise SystemExit("s3 never became ready")
+    depends_on:
+      - s3
+    restart: "no"
+
   migrate:
     build: .
     command: ["alembic", "upgrade", "head"]
@@ -64,12 +125,7 @@ services:
     ports:
       - "8000:8000"
     environment:
-      DATABASE_URL: *database-url
-      UPLOAD_DIR: /data/uploads
-      # Overrides .env (which points at localhost for host-side development).
-      QDRANT_URL: http://qdrant:6333
-      QDRANT_API_KEY: ""
-      HF_HOME: /data/hf-cache
+      <<: *app-env
       # Hardening knobs (all opt-in; uncomment for real deployments):
       # CORS_ALLOW_ORIGINS: http://localhost:8080
       # API_KEY: change-me
@@ -83,6 +139,8 @@ services:
       - ./data/uploads:/data/uploads   # host uploads shared with the container
       # Reuse the host's Hugging Face cache: no 4 GB model download on first boot.
       - ${HF_CACHE_DIR:-~/.cache/huggingface}:/data/hf-cache
+      # Folder connectors read here (creating one checks the folder exists).
+      - ./data/sources:/sources:ro
     depends_on:
       postgres:
         condition: service_healthy
@@ -90,6 +148,35 @@ services:
         condition: service_completed_successfully
       qdrant:
         condition: service_started
+    restart: unless-stopped
+
+  worker:
+    build: .
+    command: ["python", "-m", "src.worker"]
+    # SIGTERM lets the current job finish (embedding a large PDF can take minutes); Docker's
+    # default 10 s would kill it mid-ingest on every `up -d` / restart.
+    stop_grace_period: 5m
+    # The image's healthcheck probes the API on :8000, which the worker does not serve.
+    healthcheck:
+      disable: true
+    environment: *app-env
+    env_file:
+      - path: .env
+        required: false
+    volumes:
+      - rag-data:/data
+      - ./data/uploads:/data/uploads
+      - ${HF_CACHE_DIR:-~/.cache/huggingface}:/data/hf-cache
+      - ./data/sources:/sources:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+      qdrant:
+        condition: service_started
+      s3-init:
+        condition: service_completed_successfully
     restart: unless-stopped
 
   frontend:
@@ -136,3 +223,4 @@ volumes:
   rag-data:
   pg-data:
   qdrant-data:
+  s3-data:

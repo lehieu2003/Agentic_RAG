@@ -243,6 +243,38 @@ class QdrantVectorStore:
             logger.warning("Failed to delete vectors for '%s' v%s: %s", doc_name, version, e)
             return 0
 
+    def chunks_for(self, doc_name: str, version: Optional[int]) -> List[DocumentChunk]:
+        """Text-bearing chunks of one version of ``doc_name`` (``None`` = legacy, unversioned)."""
+        self._ensure_collection()
+        from qdrant_client.http import models
+        import unicodedata
+        values = list({doc_name, unicodedata.normalize("NFC", doc_name), unicodedata.normalize("NFD", doc_name)})
+        flt = models.Filter(must=[
+            models.FieldCondition(key="doc_name", match=models.MatchAny(any=values)),
+            models.IsEmptyCondition(is_empty=models.PayloadField(key="metadata.doc_version"))
+            if version is None
+            else models.FieldCondition(key="metadata.doc_version", match=models.MatchValue(value=int(version))),
+        ])
+        chunks: List[DocumentChunk] = []
+        offset = None
+        while True:
+            points, offset = self.client.scroll(
+                collection_name=self.collection_name, scroll_filter=flt, limit=1000, offset=offset,
+                with_payload=True,
+            )
+            for p in points:
+                payload = p.payload or {}
+                if payload.get("text"):
+                    chunks.append(DocumentChunk(
+                        chunk_id=payload.get("chunk_id", str(p.id)),
+                        doc_name=payload.get("doc_name", doc_name),
+                        page_number=int(payload.get("page_number", 1)),
+                        text=payload["text"],
+                        metadata=payload.get("metadata") or {},
+                    ))
+            if offset is None:
+                return chunks
+
     def upsert_chunks_with_vectors(
         self,
         chunks: List[DocumentChunk],

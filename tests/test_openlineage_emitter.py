@@ -116,3 +116,29 @@ def test_ingest_emits_through_app_emitter(client):
     client.post("/api/v1/upload", files={"file": ("a.pdf", io.BytesIO(doc.tobytes()), "application/pdf")})
     app.state.lineage_emitter.flush()
     assert [e["eventType"] for e in t.events] == ["START", "COMPLETE"]
+
+
+def test_document_run_carries_parent_sync_job():
+    t = RecordingTransport()
+    em = _emitter(t)
+    job_id = uuid.uuid4()
+    em.run_started(uuid.uuid4(), "minio-docs__a.pdf", "s3://rag-docs/a.pdf", parent=(job_id, "sync_minio-docs"))
+    em.flush()
+    parent = t.events[0]["run"]["facets"]["parent"]
+    assert parent["run"]["runId"] == str(job_id)
+    assert (parent["job"]["namespace"], parent["job"]["name"]) == ("agentic-rag", "sync_minio-docs")
+
+
+def test_sync_events_use_sync_job_and_counts():
+    t = RecordingTransport()
+    em = _emitter(t)
+    job_id = uuid.uuid4()
+    em.sync_started(job_id, "minio-docs", "s3://rag-docs/")
+    em.sync_completed(job_id, "minio-docs", "s3://rag-docs/", {"added": 2, "updated": 1, "unchanged": 5})
+    em.sync_failed(uuid.uuid4(), "minio-docs", "s3://rag-docs/", "listing failed")
+    em.flush()
+    assert [e["eventType"] for e in t.events] == ["START", "COMPLETE", "FAIL"]
+    assert {e["job"]["name"] for e in t.events} == {"sync_minio-docs"}
+    assert t.events[1]["run"]["runId"] == str(job_id)
+    assert t.events[1]["outputs"][0]["outputFacets"]["outputStatistics"]["rowCount"] == 3
+    assert t.events[2]["run"]["facets"]["errorMessage"]["message"] == "listing failed"

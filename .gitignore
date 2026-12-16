@@ -15,3 +15,7 @@ data/*.db
 
 
 data/eval/
+# Connector source files are user data; keep only the demo folder placeholder.
+data/sources/**
+!data/sources/demo/
+!data/sources/demo/.gitkeep
