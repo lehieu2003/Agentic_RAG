@@ -1,17 +1,13 @@
 import re
-import tempfile
 import pytest
-from pathlib import Path
 from src.storage.session_store import SessionStore
 
 ISO_8601_REGEX = r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$"
 
 
 @pytest.fixture
-def store():
-    with tempfile.TemporaryDirectory() as tmpdir:
-        db_path = str(Path(tmpdir) / "nested" / "dir" / "test_chat.db")
-        yield SessionStore(db_path=db_path)
+def store(db_pool):
+    return SessionStore(db_pool)
 
 
 def test_create_and_get_session(store):
@@ -139,3 +135,19 @@ def test_delete_sessions_batch(store):
 def test_delete_sessions_batch_empty_or_not_found(store):
     assert store.delete_sessions([]) == 0
     assert store.delete_sessions(["non-existent-id"]) == 0
+
+
+def test_timestamps_keep_z_format(store):
+    sid = store.create_session(title="t")
+    store.add_message(sid, "user", "hi")
+    msg = store.get_messages(sid)[0]
+    assert re.match(ISO_8601_REGEX, msg["created_at"])
+    assert re.match(ISO_8601_REGEX, store.list_sessions()[0]["updated_at"])
+
+
+def test_citations_roundtrip_as_list(store):
+    from src.models import Citation
+
+    sid = store.create_session(title="t")
+    store.add_message(sid, "assistant", "ans", citations=[Citation(doc_name="a.pdf", page_number=2)])
+    assert store.get_messages(sid)[0]["citations"] == [{"doc_name": "a.pdf", "page_number": 2}]

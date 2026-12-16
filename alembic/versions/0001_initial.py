@@ -21,6 +21,7 @@ def upgrade() -> None:
         """
         CREATE TABLE sessions (
             id TEXT PRIMARY KEY,
+            seq BIGSERIAL NOT NULL,  -- insertion order, tie-break for equal timestamps
             title TEXT NOT NULL,
             created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
             updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
@@ -28,6 +29,7 @@ def upgrade() -> None:
 
         CREATE TABLE messages (
             id TEXT PRIMARY KEY,
+            seq BIGSERIAL NOT NULL,  -- insertion order, tie-break for equal timestamps
             session_id TEXT NOT NULL REFERENCES sessions (id) ON DELETE CASCADE,
             role TEXT NOT NULL CHECK (role IN ('user', 'assistant')),
             content TEXT NOT NULL,
@@ -36,7 +38,7 @@ def upgrade() -> None:
             reasoning_steps JSONB,
             created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
         );
-        CREATE INDEX idx_messages_session_id ON messages (session_id, created_at);
+        CREATE INDEX idx_messages_session_id ON messages (session_id, created_at, seq);
         CREATE INDEX idx_sessions_updated_at ON sessions (updated_at DESC);
 
         CREATE TABLE document_versions (

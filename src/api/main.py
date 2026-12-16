@@ -24,6 +24,7 @@ from src.retrieval.bm25 import BM25Retriever
 from src.retrieval.hybrid import HybridRetriever
 from src.retrieval.local import LocalRetriever
 from src.retrieval.reranker import CrossEncoderReranker
+from src.storage.db import create_pool
 from src.storage.session_store import SessionStore
 from src.vector_store.embedding import EmbeddingModel
 from src.vector_store.qdrant_store import QdrantVectorStore
@@ -147,6 +148,10 @@ def _cors_origins() -> List[str]:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Initialize resources on application startup and teardown on shutdown."""
+    # 0. PostgreSQL pool shared by the session store, registry and lineage.
+    #    Schema is managed by Alembic (`alembic upgrade head`), not at startup.
+    app.state.db_pool = create_pool(settings.database_url)
+
     # 1. OCR Engine
     app.state.ocr_engine = OcrEngine()
 
@@ -243,7 +248,7 @@ async def lifespan(app: FastAPI):
     )
 
     # 5. Session Store for multi-turn conversation memory
-    app.state.session_store = SessionStore(db_path=settings.session_db_path)
+    app.state.session_store = SessionStore(app.state.db_pool)
 
     try:
         yield
@@ -254,6 +259,7 @@ async def lifespan(app: FastAPI):
                 app.state.vector_store.close()
             except Exception:
                 pass
+        app.state.db_pool.close()
 
 
 app = FastAPI(
