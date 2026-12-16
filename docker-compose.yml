@@ -1,20 +1,54 @@
 # Production-style local stack: `docker compose up --build`
+#   - postgres: application database (sessions, document registry, lineage)
+#   - migrate:  one-shot `alembic upgrade head`, runs before the API starts
 #   - api:      FastAPI backend on :8000 (single worker: embedded Qdrant holds
 #               an exclusive file lock; point QDRANT_URL at a Qdrant server to
 #               scale out)
 #   - frontend: nginx serving the built SPA on :8080, proxying /api -> api:8000
 #
+# Local development without the API container: `docker compose up -d postgres`.
+#
 # The first `api` boot downloads the embedding and reranker models (~4 GB)
 # into the rag-data volume, so subsequent starts are fast.
 
+x-database-url: &database-url postgresql://rag:rag@postgres:5432/rag
+
 services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: rag
+      POSTGRES_PASSWORD: rag
+      POSTGRES_DB: rag
+    ports:
+      - "5432:5432"
+    volumes:
+      - pg-data:/var/lib/postgresql/data
+      - ./docker/postgres/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U rag -d rag"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  migrate:
+    build: .
+    command: ["alembic", "upgrade", "head"]
+    environment:
+      DATABASE_URL: *database-url
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
   api:
     build: .
     ports:
       - "8000:8000"
     environment:
+      DATABASE_URL: *database-url
       UPLOAD_DIR: /data/uploads
-      SESSION_DB_PATH: /data/chat_history.db
       QDRANT_PATH: /data/qdrant_storage
       HF_HOME: /data/hf-cache
       # Hardening knobs (all opt-in; uncomment for real deployments):
@@ -28,6 +62,11 @@ services:
     volumes:
       - rag-data:/data
       - ./data/uploads:/data/uploads   # host uploads shared with the container
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
     restart: unless-stopped
 
   frontend:
@@ -40,3 +79,4 @@ services:
 
 volumes:
   rag-data:
+  pg-data:

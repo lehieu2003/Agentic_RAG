@@ -11,6 +11,11 @@ class Settings(BaseSettings):
     upload_dir: str = "data/uploads"
     session_db_path: str = "data/chat_history.db"
     document_registry_path: str = "data/document_registry.db"
+    # PostgreSQL: sessions, document registry and lineage. Schema via Alembic.
+    database_url: str = "postgresql://rag:rag@localhost:5432/rag"
+    # OpenLineage endpoint (e.g. Marquez at http://localhost:5000); empty = disabled.
+    openlineage_url: str = ""
+    openlineage_namespace: str = "agentic-rag"
     qdrant_path: str = "data/qdrant_storage"
     qdrant_collection: str = "technical_documents"
     qdrant_url: str = ""
