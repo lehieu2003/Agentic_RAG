@@ -577,6 +577,7 @@ class IngestionService:
 
         active_docs = self._retriever.get_indexed_doc_names() if self._retriever is not None else set()
         active_docs_norm = {unicodedata.normalize("NFC", d) for d in active_docs}
+        owners = self._connectors.connector_doc_names() if self._connectors is not None else {}
 
         files: List[FileSummary] = []
         for f in sorted(upload_dir.iterdir(), key=lambda p: p.name.lower()):
@@ -594,6 +595,7 @@ class IngestionService:
                         size_bytes=stat.st_size,
                         uploaded_at=datetime.fromtimestamp(stat.st_mtime, tz=timezone.utc).isoformat(),
                         file_type=f.suffix.lower(),
+                        connector=owners.get(norm_name),
                     )
                 )
         return files

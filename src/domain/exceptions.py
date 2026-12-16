@@ -77,3 +77,10 @@ class DocumentOwnedByConnectorError(ConflictError):
     """The document is managed by a connector; change it at the source."""
 
     default_detail = "This document is managed by a connector; change it at the source."
+
+
+class InvalidConnectorError(DomainError):
+    """Connector definition is invalid or its source cannot be reached."""
+
+    status_code = 422
+    default_detail = "Invalid connector configuration."

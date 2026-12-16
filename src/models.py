@@ -105,6 +105,7 @@ class FileSummary(BaseModel):
     size_bytes: int
     uploaded_at: str
     file_type: str
+    connector: Optional[str] = None  # set when a connector manages the document
 
 
 class DocumentChunk(BaseModel):
@@ -341,3 +342,29 @@ class SyncJob(BaseModel):
     started_at: Optional[str] = None
     finished_at: Optional[str] = None
     heartbeat_at: Optional[str] = None
+
+
+class ConnectorCreate(BaseModel):
+    name: str
+    kind: ConnectorKind
+    config: Dict[str, Any] = Field(default_factory=dict)
+    schedule_minutes: Optional[int] = Field(default=None, gt=0)
+    enabled: bool = True
+
+
+class ConnectorUpdate(BaseModel):
+    """Only fields present in the request body are changed (``schedule_minutes: null`` = manual only)."""
+
+    enabled: Optional[bool] = None
+    schedule_minutes: Optional[int] = Field(default=None, gt=0)
+    config: Optional[Dict[str, Any]] = None
+
+
+class ConnectorOut(Connector):
+    last_job: Optional[SyncJob] = None
+    item_count: Optional[int] = None
+
+
+class SyncJobList(BaseModel):
+    items: List[SyncJob]
+    total: int

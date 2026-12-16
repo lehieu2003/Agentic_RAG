@@ -17,6 +17,7 @@ from src.application.lineage_service import LineageService
 from src.application.session_service import SessionService
 from src.config import settings
 from src.rag.agent import AgenticRAG
+from src.application.connector_service import ConnectorService
 from src.storage.connector_store import ConnectorStore
 from src.storage.document_registry import DocumentRegistry
 from src.storage.file_archive import FileArchive
@@ -115,6 +116,11 @@ def get_ingestion_job_store(request: Request) -> IngestionJobStore:
 def get_session_service(request: Request) -> SessionService:
     """Assemble the session-management use-case."""
     return SessionService(session_store=get_session_store(request))
+
+
+def get_connector_service(request: Request) -> ConnectorService:
+    """Connector declarations and the sync job queue."""
+    return ConnectorService(ConnectorStore(request.app.state.db_pool))
 
 
 def get_lineage_service(request: Request) -> LineageService:
