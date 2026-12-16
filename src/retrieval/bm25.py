@@ -128,6 +128,21 @@ class BM25Retriever(BaseRetriever):
             self.bm25 = None
         return before - len(self.chunks)
 
+    def replace_document(self, doc_name: str, chunks: List[DocumentChunk]) -> None:
+        """Make ``chunks`` the only indexed chunks of ``doc_name`` (empty = drop it).
+
+        The new corpus and model are built before being swapped in, so a
+        concurrent search sees either the old or the new document, never none.
+        """
+        import unicodedata
+        target = unicodedata.normalize("NFC", doc_name)
+        kept = [c for c in self.chunks if unicodedata.normalize("NFC", c.doc_name) != target]
+        new_chunks = kept + list(chunks)
+        new_bm25 = (
+            SafeBM25Okapi([self.tokenize(c.text, expand_accents=True) for c in new_chunks]) if new_chunks else None
+        )
+        self.chunks, self.bm25 = new_chunks, new_bm25
+
     def clear(self) -> None:
         """Clear all indexed chunks."""
         self.chunks = []

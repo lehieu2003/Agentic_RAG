@@ -26,6 +26,7 @@ from src.retrieval.local import LocalRetriever
 from src.retrieval.reranker import CrossEncoderReranker
 from src.lineage.openlineage_emitter import build_emitter
 from src.application.ingestion_service import IngestionService
+from src.application.index_listener import IndexChangeListener
 from src.storage.db import create_pool
 from src.storage.document_registry import DocumentRegistry
 from src.storage.lineage_store import LineageStore
@@ -77,6 +78,13 @@ def _chunks_from_points(points) -> List[DocumentChunk]:
         for p in points
         if p.payload and p.payload.get("text")
     ]
+
+
+def _rebuild_bm25(bm25_retriever: BM25Retriever, vector_store: QdrantVectorStore) -> None:
+    """Rebuild BM25 from the vector store and swap it in (after missed notifications)."""
+    chunks = _chunks_from_points(_scroll_all_points(vector_store.client, settings.qdrant_collection))
+    fresh = BM25Retriever(chunks)
+    bm25_retriever.chunks, bm25_retriever.bm25 = fresh.chunks, fresh.bm25
 
 
 def _seed_bm25_retriever(
@@ -208,6 +216,16 @@ async def lifespan(app: FastAPI):
         chunk_token_limit=chunk_token_limit,
     )
 
+    # Follow index changes committed by other processes (the sync worker).
+    app.state.index_listener = IndexChangeListener(
+        app.state.db_pool.conninfo,
+        DocumentRegistry(app.state.db_pool),
+        app.state.vector_store,
+        bm25_retriever,
+        on_reconnect=lambda: _rebuild_bm25(bm25_retriever, app.state.vector_store),
+    )
+    app.state.index_listener.start()
+
     # Hybrid Retriever combining dense and sparse via RRF
     hybrid_retriever = HybridRetriever(
         dense_retriever=dense_retriever,
@@ -276,6 +294,7 @@ async def lifespan(app: FastAPI):
         yield
     finally:
         # Proper resource cleanup
+        app.state.index_listener.stop()
         if hasattr(app.state, "vector_store") and app.state.vector_store is not None:
             try:
                 app.state.vector_store.close()
