@@ -152,10 +152,11 @@ alembic/            # Migration schema PostgreSQL (0001 initial → 0002 lineage
    - Phân chia văn bản theo **token** của chính tokenizer embedding (mặc định 400 token, overlap 50), luôn nằm gọn trong `EMBEDDING_MAX_SEQ_LENGTH` (chừa 64 token cho prefix query). Khi không có tokenizer, fallback về chế độ ký tự (1.200 ký tự, overlap 200).
    - Giữ nguyên `doc_name` và `page_number` (1-indexed) ở từng chunk bất kể tài liệu là PDF, DOCX, TXT hay Ảnh.
 
-8. **Vector Database (Qdrant Cloud & Local)**:
+8. **Vector Database (Qdrant server, Cloud hoặc nhúng)**:
    - Embedding đa ngữ Việt–Anh `intfloat/multilingual-e5-large-instruct` (1024 chiều, chuẩn hoá) với prefix instruct cho query; reranker `BAAI/bge-reranker-v2-m3`.
    - Khởi động sẽ báo lỗi ngay nếu số chiều collection không khớp model. Sau khi đổi `EMBEDDING_MODEL`, chạy `python scripts/reindex.py --recreate --yes` (hoặc đổi `QDRANT_COLLECTION` sang collection mới rồi chạy `python scripts/reindex.py`). Dùng `--dry-run` để xem trước số chunk.
-   - Hỗ trợ kết nối Qdrant Cloud Cluster (`QDRANT_URL`, `QDRANT_API_KEY`) hoặc lưu trữ cục bộ.
+   - Mặc định chạy Qdrant server trong Docker (`docker compose up -d qdrant`, `QDRANT_URL=http://localhost:6333`, dashboard tại http://localhost:6333/dashboard). Cũng kết nối được Qdrant Cloud (`QDRANT_URL`, `QDRANT_API_KEY`), hoặc để trống `QDRANT_URL` để dùng Qdrant nhúng lưu tại `QDRANT_PATH`.
+   - Ở chế độ server, collection mới tự có payload index cho `doc_name` và `metadata.doc_version` (bộ lọc khi xoá/đổi phiên bản).
 
 9. **Evaluation Suite (trên tài liệu thật, không cần ground truth viết tay)**:
    - **Synthetic QA**: LLM sinh một câu hỏi cho mỗi trang trong `data/uploads/`; trang nguồn chính là nhãn → đo `Recall@K`, `MRR@5` cho từng tầng dense / hybrid / rerank.
@@ -190,9 +191,9 @@ source .venv/bin/activate
 pip install -e ".[dev]"
 ```
 
-### 2. Khởi động PostgreSQL và tạo schema
+### 2. Khởi động PostgreSQL, Qdrant và tạo schema
 ```bash
-docker compose up -d postgres          # Postgres 16 (OrbStack / Docker Desktop)
+docker compose up -d postgres qdrant   # Postgres 16 + Qdrant (OrbStack / Docker Desktop)
 alembic upgrade head                   # tạo/cập nhật schema (0001_initial → 0002_lineage)
 
 # Đã dùng bản SQLite cũ? Chuyển dữ liệu sang Postgres (chạy lại nhiều lần vẫn an toàn):
