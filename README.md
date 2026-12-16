@@ -175,6 +175,13 @@ alembic/            # Migration schema PostgreSQL (0001 initial → 0002 lineage
     - **Quản lý tài liệu & Batch Upload**: Kéo thả, tải lên đồng thời nhiều tệp với tiến độ thời gian thực, xóa tài liệu khỏi index/đĩa cứng. Số đoạn ngữ cảnh đưa vào LLM do hệ thống tự chọn (`RERANK_TOP_K`), người dùng không cần chỉnh.
     - **Thiết kế Responsive**: Tự động co giãn mượt mà trên thiết bị di động, tablet và desktop.
 
+12. **Nạp dữ liệu đa nguồn, tăng dần (Multi-source Incremental Ingestion)**:
+    - Connector cho **thư mục** (`data/sources/`), **S3-compatible** (AWS S3, SeaweedFS, MinIO…) và **web** (sitemap hoặc danh sách URL, tôn trọng `robots.txt`, giới hạn tốc độ, conditional GET bằng ETag/Last-Modified).
+    - **Sync tăng dần**: so fingerprint của từng item (mtime+size / ETag / validator HTTP) với lần trước → chỉ tải và nạp lại item mới hoặc đổi; item biến mất khỏi nguồn bị xoá khỏi index. Nguồn trả về rỗng bất thường sẽ không xoá gì (trừ khi bật `allow_empty`).
+    - **Worker riêng + hàng đợi trên Postgres** (`SELECT … FOR UPDATE SKIP LOCKED`, heartbeat, job treo quá 5 phút bị đánh dấu failed) — không cần message broker. Lịch sync theo `schedule_minutes`, hoặc bấm sync thủ công trong tab **Nguồn**.
+    - API luôn thấy index mới: worker ghi xong thì `NOTIFY index_changed`, API `LISTEN` và nạp lại BM25 cho đúng tài liệu đó.
+    - Lineage: mỗi lần sync là job OpenLineage `sync_<connector>`, là parent run của các job `ingest_document` nó sinh ra; `ingestion_runs.sync_job_id` nối câu trả lời về tận lần sync.
+
 ---
 
 ## 3. Cài đặt & Khởi động nhanh (Quickstart)
@@ -348,7 +355,8 @@ Câu trả lời (message_id)
        └─ chunks: nội dung chunk (Postgres là bản ghi gốc, Qdrant chỉ là chỉ mục)
             └─ document_versions: phiên bản, SHA-256, chỉ số chất lượng, thời điểm nạp
                  └─ ingestion_runs: lần nạp (running/succeeded/failed/skipped, lỗi)
-                      └─ sources: file gốc bất biến (.versions/<sha256>), tên file upload
+                      ├─ sources: file gốc bất biến (.versions/<sha256>), tên file upload
+                      └─ sync_jobs → connectors: lần sync nào của nguồn nào đã nạp (connector, sync_job_id)
 ```
 
 `POST /api/v1/query` trả thêm `message_id`. Truy vết xuôi và ngược:
@@ -370,6 +378,24 @@ docker compose --profile lineage up -d postgres marquez marquez-web
 export OPENLINEAGE_URL=http://localhost:5000      # trong compose: http://marquez:5000
 # Upload tài liệu, rồi mở http://localhost:3000 → namespace "agentic-rag" → job "ingest_document"
 ```
+
+#### 7.3d. Nguồn dữ liệu (Connectors) & sync tăng dần
+
+```bash
+docker compose up -d --build              # gồm s3 (SeaweedFS :8333), s3-init (bucket rag-docs), worker
+python scripts/seed_connectors.py          # tạo demo-folder, s3-docs (15 phút), fastapi-docs (60 phút); chạy lại an toàn
+
+# Thả tài liệu vào nguồn:
+cp manual.pdf data/sources/demo/                                   # demo-folder
+AWS_ACCESS_KEY_ID=ragdev AWS_SECRET_ACCESS_KEY=ragdev-secret \
+  aws --endpoint-url http://localhost:8333 s3 cp manual.pdf s3://rag-docs/   # s3-docs
+
+curl -X POST http://localhost:8000/api/v1/connectors/<id>/sync     # sync ngay (thử lại cả item lỗi)
+curl http://localhost:8000/api/v1/connectors                       # trạng thái + job gần nhất
+curl http://localhost:8000/api/v1/connectors/<id>/jobs             # lịch sử job (added/updated/unchanged/deleted/failed/skipped)
+```
+
+Tạo connector riêng: `POST /api/v1/connectors` với `kind` là `folder` (`path` tương đối trong `SOURCES_ROOT`), `s3` (`bucket`, `prefix`, `endpoint_url`, `region`, `credentials_env`) hoặc `web` (`sitemap_url` hoặc `urls`, `max_pages`, `min_interval_s`). **Không bao giờ gửi khoá bí mật trong config**: `credentials_env: "ACME"` nghĩa là worker đọc `ACME_ACCESS_KEY` / `ACME_SECRET_KEY` từ biến môi trường. Trường định danh nguồn (path, bucket, prefix, endpoint, sitemap, urls) không sửa được — xoá rồi tạo lại. `DELETE /api/v1/connectors/<id>` xếp job xoá toàn bộ tài liệu của nguồn. Tài liệu do connector quản lý không thể upload đè hay xoá qua `/files` (409).
 
 #### 7.4. Đặt câu hỏi Q&A (Kích hoạt Agentic RAG & Ngữ cảnh Đa lượt)
 Gửi câu hỏi tới hệ thống để thực thi quy trình Agentic RAG (Contextualizer -> Query Expansion -> Corrective Retrieval -> Reflection -> Grounding):

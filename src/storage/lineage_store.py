@@ -108,11 +108,15 @@ class LineageStore:
                 SELECT ar.rank, ar.score, ar.cited, ar.chunk_id, ar.page_number,
                        ar.doc_name, ar.doc_version,
                        c.text, dv.sha256, dv.quality, dv.created_at AS ingested_at,
-                       dv.ingestion_run_id, s.source_type, s.uri AS source_uri, s.original_name
+                       dv.ingestion_run_id, s.source_type, s.uri AS source_uri, s.original_name,
+                       ir.sync_job_id, cn.name AS connector
                 FROM answer_retrievals ar
                 LEFT JOIN chunks c ON c.id = ar.chunk_row_id
                 LEFT JOIN document_versions dv ON dv.id = c.document_version_id
                 LEFT JOIN sources s ON s.id = dv.source_id
+                LEFT JOIN ingestion_runs ir ON ir.id = dv.ingestion_run_id
+                LEFT JOIN sync_jobs sj ON sj.id = ir.sync_job_id
+                LEFT JOIN connectors cn ON cn.id = sj.connector_id
                 WHERE ar.message_id = %s
                 ORDER BY ar.rank
                 """,
@@ -134,6 +138,8 @@ class LineageStore:
                     ingestion_run_id=str(r["ingestion_run_id"]) if r["ingestion_run_id"] else None,
                     source_type=r["source_type"], source_uri=r["source_uri"],
                     original_name=r["original_name"],
+                    sync_job_id=str(r["sync_job_id"]) if r["sync_job_id"] else None,
+                    connector=r["connector"],
                 )
                 for r in rows
             ],

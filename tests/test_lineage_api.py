@@ -134,3 +134,25 @@ def test_versions_endpoint_backward_compatible(client):
     assert {"doc_name", "version", "sha256", "size_bytes", "status", "pages", "chunks",
             "quality", "created_at"} <= set(v)
     assert v["source_uri"].endswith(".pdf") and v["ingestion_run_id"]
+
+
+def test_lineage_shows_sync_job_for_connector_documents(client, tmp_path):
+    """An answer citing a connector document traces back to the sync job that brought it in."""
+    from src.api.dependencies import get_ingestion_service
+    from src.storage.connector_store import ConnectorStore
+
+    store = ConnectorStore(app.state.db_pool)
+    connector = store.create("manuals", "folder", {"path": "demo"}, None)
+    job = store.enqueue(connector.id, "sync", "manual", retry_failed=False)
+    src = tmp_path / "bom.txt"
+    src.write_text("Bom ly tam cong nghiep co ap suat lam viec toi da 10 bar. " * 5, encoding="utf-8")
+    service = get_ingestion_service(type("Req", (), {"app": app})())
+    service.ingest_connector_item("manuals__bom.txt", src, "folder", "file:///sources/demo/bom.txt", job.id)
+
+    _upload(client, "a.pdf", A)
+    out = _ask()
+    chunks = client.get(f"/api/v1/messages/{out.message_id}/lineage").json()["chunks"]
+    by_doc = {c["doc_name"]: c for c in chunks}
+    assert by_doc["manuals__bom.txt"]["sync_job_id"] == str(job.id)
+    assert by_doc["manuals__bom.txt"]["connector"] == "manuals"
+    assert by_doc["a.pdf"]["sync_job_id"] is None and by_doc["a.pdf"]["connector"] is None

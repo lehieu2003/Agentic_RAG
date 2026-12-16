@@ -214,6 +214,9 @@ class LineageChunk(BaseModel):
     source_type: Optional[str] = None
     source_uri: Optional[str] = None
     original_name: Optional[str] = None
+    # Set when a connector sync ingested this version (None for uploads).
+    sync_job_id: Optional[str] = None
+    connector: Optional[str] = None
 
 
 class MessageLineage(BaseModel):
