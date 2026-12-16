@@ -97,6 +97,7 @@ def get_ingestion_service(request: Request) -> IngestionService:
         registry=DocumentRegistry(request.app.state.db_pool),
         lineage=LineageStore(request.app.state.db_pool),
         archive=FileArchive(Path(settings.upload_dir)),
+        emitter=getattr(request.app.state, "lineage_emitter", None),
     )
 
 

@@ -24,6 +24,7 @@ from src.retrieval.bm25 import BM25Retriever
 from src.retrieval.hybrid import HybridRetriever
 from src.retrieval.local import LocalRetriever
 from src.retrieval.reranker import CrossEncoderReranker
+from src.lineage.openlineage_emitter import build_emitter
 from src.storage.db import create_pool
 from src.storage.session_store import SessionStore
 from src.vector_store.embedding import EmbeddingModel
@@ -151,6 +152,8 @@ async def lifespan(app: FastAPI):
     # 0. PostgreSQL pool shared by the session store, registry and lineage.
     #    Schema is managed by Alembic (`alembic upgrade head`), not at startup.
     app.state.db_pool = create_pool(settings.database_url)
+    # OpenLineage events for ingestion runs (no-op unless OPENLINEAGE_URL is set).
+    app.state.lineage_emitter = build_emitter(settings)
 
     # 1. OCR Engine
     app.state.ocr_engine = OcrEngine()
@@ -259,6 +262,8 @@ async def lifespan(app: FastAPI):
                 app.state.vector_store.close()
             except Exception:
                 pass
+        if hasattr(app.state.lineage_emitter, "close"):
+            app.state.lineage_emitter.close()
         app.state.db_pool.close()
 
 

@@ -5,6 +5,10 @@
 #               an exclusive file lock; point QDRANT_URL at a Qdrant server to
 #               scale out)
 #   - frontend: nginx serving the built SPA on :8080, proxying /api -> api:8000
+#   - marquez / marquez-web (profile `lineage`): OpenLineage backend on :5000
+#               and lineage UI on :3000. Enable with
+#               `docker compose --profile lineage up -d` and set
+#               OPENLINEAGE_URL=http://localhost:5000 (http://marquez:5000 in compose).
 #
 # Local development without the API container: `docker compose up -d postgres`.
 #
@@ -75,6 +79,38 @@ services:
       - "8080:80"
     depends_on:
       - api
+    restart: unless-stopped
+
+  marquez:
+    image: marquezproject/marquez:0.51.1
+    profiles: ["lineage"]
+    environment:
+      MARQUEZ_PORT: 5000
+      MARQUEZ_ADMIN_PORT: 5001
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+      POSTGRES_DB: marquez
+      POSTGRES_USER: marquez
+      POSTGRES_PASSWORD: marquez
+    ports:
+      - "5000:5000"
+      - "5001:5001"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+
+  marquez-web:
+    image: marquezproject/marquez-web:0.51.1
+    profiles: ["lineage"]
+    environment:
+      MARQUEZ_HOST: marquez
+      MARQUEZ_PORT: 5000
+      WEB_PORT: 3000
+    ports:
+      - "3000:3000"
+    depends_on:
+      - marquez
     restart: unless-stopped
 
 volumes:
