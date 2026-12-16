@@ -6,7 +6,8 @@ with different content creates version N+1 and marks the previous row
 never removed, so the table doubles as an audit trail of what was indexed when.
 """
 
-from typing import Any, Dict, List, Optional
+from contextlib import contextmanager
+from typing import Any, Dict, Iterator, List, Optional
 from uuid import UUID
 
 from psycopg.types.json import Jsonb
@@ -53,6 +54,17 @@ class DocumentRegistry:
     def _fetch(self, sql: str, params: tuple = ()) -> List[Dict[str, Any]]:
         with self._pool.connection() as conn:
             return conn.execute(sql, params).fetchall()
+
+    @contextmanager
+    def document_lock(self, doc_name: str) -> Iterator[None]:
+        """Serialize work on one document name across threads and processes.
+
+        Transaction-scoped Postgres advisory lock on a dedicated connection,
+        released when the block exits.
+        """
+        with self._pool.connection() as conn:
+            conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (doc_name,))
+            yield
 
     def next_version(self, doc_name: str) -> int:
         rows = self._fetch("SELECT MAX(version) AS v FROM document_versions WHERE doc_name = %s", (doc_name,))

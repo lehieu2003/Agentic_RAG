@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 import hashlib
 import logging
 import os
+import shutil
 from pathlib import Path
 from typing import Any, BinaryIO, Dict, List, Optional
 import unicodedata
@@ -38,7 +39,10 @@ from src.models import (
     UploadResponse,
 )
 from src.retrieval.base import BaseRetriever
+from src.lineage.openlineage_emitter import LineageEmitter, NullEmitter
 from src.storage.document_registry import DocumentRegistry
+from src.storage.file_archive import FileArchive
+from src.storage.lineage_store import LineageStore
 
 logger = logging.getLogger(__name__)
 
@@ -47,14 +51,18 @@ SUPPORTED_EXTENSIONS = {".pdf", ".docx", ".txt", ".png", ".jpg", ".jpeg"}
 
 @dataclass
 class StoredUpload:
-    """Outcome of :meth:`IngestionService._store_upload`."""
+    """Outcome of :meth:`IngestionService._store_upload`.
+
+    ``path`` is the immutable archive copy (``.versions/<sha256><ext>``); the
+    served file is only replaced once the new version has been committed.
+    """
 
     filename: str
     path: Path
     sha256: str
     duplicate: bool = False
     duplicate_of: Optional[str] = None
-    is_update: bool = False
+    original_filename: Optional[str] = None
 
 
 def _sha256_file(path: Path) -> str:
@@ -74,6 +82,9 @@ class IngestionService:
         ocr_engine: Any = None,
         embedding_model: Any = None,
         registry: Optional[DocumentRegistry] = None,
+        lineage: Optional[LineageStore] = None,
+        archive: Optional[FileArchive] = None,
+        emitter: Optional[LineageEmitter] = None,
     ) -> None:
         """Wire the collaborators resolved from ``app.state``.
 
@@ -85,6 +96,9 @@ class IngestionService:
         self._ocr_engine = ocr_engine
         self._embedding_model = embedding_model
         self._registry_obj = registry
+        self._lineage = lineage
+        self._archive = archive
+        self._emitter: LineageEmitter = emitter or NullEmitter()
 
     # ------------------------------------------------------------------ #
     # Internal helpers
@@ -125,12 +139,12 @@ class IngestionService:
 
         Raises :class:`UnsupportedFileTypeError`, :class:`DocumentExtractionError`,
         :class:`IndexingNotSupportedError`, or :class:`RetrievalError` on failure;
-        a partially stored file is removed before the error propagates.
+        the live version of the document is left untouched when anything fails.
         """
         stored = self._store_upload(filename, fileobj)
         if stored.duplicate:
             return self._already_exists_response(stored)
-        return self._process_stored_file(stored.filename, stored.path, filename, is_update=stored.is_update)
+        return self._process_stored_file(stored)
 
     def start_ingestion_job(
         self,
@@ -140,9 +154,9 @@ class IngestionService:
     ) -> IngestionJobResponse:
         """Store the upload and register a background job for heavy processing.
 
-        The synchronous part is deliberately tiny (validation + durable file
-        write) so the HTTP response returns fast; extraction, OCR, chunking,
-        and indexing happen in :meth:`run_ingestion_job`.
+        The synchronous part is deliberately tiny (validation + archive write)
+        so the HTTP response returns fast; extraction, OCR, chunking, and
+        indexing happen in :meth:`run_ingestion_job`.
         """
         stored = self._store_upload(filename, fileobj)
         job = job_store.create(stored.filename, job_id=uuid.uuid4().hex)
@@ -153,6 +167,7 @@ class IngestionService:
                 result=self._already_exists_response(stored),
             )
             return job_store.get(job.job_id)
+        job_store.attach_payload(job.job_id, stored)
         return job
 
     def run_ingestion_job(self, job_id: str, job_store) -> None:
@@ -162,8 +177,8 @@ class IngestionService:
             return
         job_store.mark_running(job_id)
 
-        target_path = self._resolve_file(job.filename)
-        if target_path is None:
+        stored = job_store.payload(job_id)
+        if stored is None or not stored.path.is_file():
             job_store.mark_finished(
                 job_id,
                 IngestionJobStatus.FAILED,
@@ -172,10 +187,13 @@ class IngestionService:
             return
 
         try:
-            result = self._process_stored_file(
-                job.filename, target_path, job.filename, is_update=self._is_update(job.filename)
+            result = self._process_stored_file(stored)
+            status = (
+                IngestionJobStatus.ALREADY_EXISTS
+                if result.status == "already_exists"
+                else IngestionJobStatus.SUCCESS
             )
-            job_store.mark_finished(job_id, IngestionJobStatus.SUCCESS, result=result)
+            job_store.mark_finished(job_id, status, result=result)
         except Exception as e:
             logger.warning("Background ingestion of '%s' failed: %s", job.filename, e)
             detail = e.detail if isinstance(e, DomainError) else str(e)
@@ -205,21 +223,28 @@ class IngestionService:
             duplicate_of=stored.duplicate_of or stored.filename,
         )
 
-    def _is_update(self, safe_filename: str) -> bool:
-        """True when an earlier active version of this document is registered."""
-        return self._registry().latest_active(safe_filename) is not None
+    def _lineage_store(self) -> LineageStore:
+        if self._lineage is None:
+            raise RetrievalError("Lineage store not initialized.")
+        return self._lineage
+
+    def _file_archive(self) -> FileArchive:
+        return self._archive or FileArchive(self._get_upload_dir())
+
+    def _record_skipped(self, doc_name: str) -> None:
+        lineage = self._lineage_store()
+        lineage.finish_run(lineage.start_run(doc_name, None), "skipped")
 
     def _store_upload(self, filename: Optional[str], fileobj: BinaryIO) -> "StoredUpload":
-        """Validate, hash, deduplicate by content, and durably store the raw upload.
+        """Validate, hash, deduplicate by content, and archive the raw upload.
 
-        Decision table (``indexed`` = same filename is live in the vector store):
+        Nothing live changes here: the bytes go to the content-addressed
+        archive, and the version switch-over happens in
+        :meth:`_process_stored_file`.
 
-        * indexed, same SHA-256        -> duplicate (nothing written)
-        * indexed, different SHA-256   -> update: old chunks are removed, file replaced,
-                                          the document becomes version N+1
-        * not indexed, hash already    -> duplicate of the other document (content dedup)
-          active under another name
-        * otherwise                    -> new document (version 1)
+        * same name live with the same SHA-256          -> duplicate
+        * not live, hash active under another name      -> duplicate of that document
+        * otherwise                                     -> new version (1 or N+1)
 
         Raises :class:`UnsupportedFileTypeError` / :class:`RetrievalError` /
         :class:`UploadTooLargeError`.
@@ -239,9 +264,9 @@ class IngestionService:
         target_path = upload_dir / safe_filename
 
         # Stream to a temp file while hashing; bounded by MAX_UPLOAD_MB so a huge
-        # body cannot fill the disk. The final rename is atomic.
+        # body cannot fill the disk.
         max_bytes = int(settings.max_upload_mb * 1024 * 1024)
-        tmp_target = target_path.with_suffix(f"{ext}.tmp_{uuid.uuid4().hex[:8]}")
+        tmp_target = upload_dir / f".{uuid.uuid4().hex[:12]}{ext}.tmp"
         hasher = hashlib.sha256()
         try:
             written = 0
@@ -264,116 +289,155 @@ class IngestionService:
             active_docs_norm = {unicodedata.normalize("NFC", d) for d in active_docs}
             indexed = safe_filename in active_docs_norm and target_path.exists()
 
-            is_update = False
             if indexed:
                 current = registry.latest_active(safe_filename)
                 # Documents ingested before the registry existed have no row: hash the file.
                 current_hash = current.sha256 if current else _sha256_file(target_path)
                 if current_hash == digest:
-                    tmp_target.unlink(missing_ok=True)
+                    self._record_skipped(safe_filename)
                     return StoredUpload(safe_filename, target_path, digest, duplicate=True,
                                         duplicate_of=safe_filename)
-                # Same name, new content: drop the stale chunks before replacing the file.
-                self._retriever.delete_by_doc_name(safe_filename)
-                is_update = True
             else:
                 other = registry.find_active_by_hash(digest)
                 if other is not None and other.doc_name in active_docs_norm:
-                    tmp_target.unlink(missing_ok=True)
+                    self._record_skipped(safe_filename)
                     return StoredUpload(safe_filename, target_path, digest, duplicate=True,
                                         duplicate_of=other.doc_name)
 
-            os.replace(tmp_target, target_path)
-        except Exception:
+            archive_path = self._file_archive().store(tmp_target, digest, ext)
+        finally:
             tmp_target.unlink(missing_ok=True)
-            raise
 
-        return StoredUpload(safe_filename, target_path, digest, is_update=is_update)
+        return StoredUpload(safe_filename, archive_path, digest, original_filename=raw_filename)
 
-    def _process_stored_file(
-        self,
-        safe_filename: str,
-        target_path: Path,
-        original_filename: Optional[str],
-        is_update: bool = False,
-    ) -> UploadResponse:
-        """Extract, chunk, and index a stored upload; clean up on failure."""
-        try:
-            try:
-                pages = extract_pages_from_document(str(target_path), ocr_engine=self._ocr_engine)
-            except Exception as e:
-                raise DocumentExtractionError(
-                    f"Corrupted or unreadable document '{original_filename}': {e}"
-                ) from e
+    def _process_stored_file(self, stored: "StoredUpload") -> UploadResponse:
+        """Extract, chunk, index and commit a new version, then switch it live.
 
-            errors = [p["error"] for p in pages if p.get("error")]
-            if errors and not any(p.get("text", "").strip() for p in pages):
-                raise DocumentExtractionError(
-                    f"Failed to extract text from '{original_filename}': {errors[0]}"
+        Order: index the new version's chunks next to the live ones -> commit
+        version + chunks + run in Postgres -> drop the previous version's
+        chunks -> replace the served file. Any failure before the commit
+        removes the new chunks and leaves the live version untouched.
+        """
+        doc_name = stored.filename
+        lineage = self._lineage_store()
+        registry = self._registry()
+
+        with registry.document_lock(doc_name):
+            previous = registry.latest_active(doc_name)
+            if previous is not None and previous.sha256 == stored.sha256:
+                # A concurrent upload of the same content won the race.
+                self._record_skipped(doc_name)
+                return self._already_exists_response(
+                    StoredUpload(doc_name, stored.path, stored.sha256, duplicate=True, duplicate_of=doc_name)
                 )
 
-            # Update doc_name to safe filename
-            for p in pages:
-                p["doc_name"] = safe_filename
+            source_uri = str(stored.path)
+            source_id = lineage.upsert_source("upload", source_uri, stored.original_filename)
+            run_id = lineage.start_run(doc_name, source_id)
+            self._emitter.run_started(run_id, doc_name, source_uri)
 
-            tokenizer = getattr(self._embedding_model, "tokenizer", None)
-            max_tokens = get_chunk_token_limit(
-                getattr(self._embedding_model, "max_seq_length", None),
-                settings.chunk_size_tokens,
-            )
-            chunks = chunk_document(
-                pages,
-                chunk_size=settings.chunk_size,
-                chunk_overlap=settings.chunk_overlap,
-                tokenizer=tokenizer,
-                max_tokens=max_tokens,
-                overlap_tokens=settings.chunk_overlap_tokens,
-            )
-            registry = self._registry()
-            digest = _sha256_file(target_path)
-            version = registry.next_version(safe_filename)
-            for chunk in chunks:
-                chunk.metadata["content_hash"] = digest
-                chunk.metadata["doc_version"] = version
+            version = registry.next_version(doc_name)
+            indexed = False
             try:
-                indexed_count = self._retriever.index_chunks(chunks)
-            except NotImplementedError as e:
-                raise IndexingNotSupportedError(
-                    "Document indexing is not supported by the active retrieval backend (e.g. gRPC mode)."
-                ) from e
+                pages, chunks = self._extract_and_chunk(stored.path, doc_name, stored.original_filename)
+                for chunk in chunks:
+                    chunk.metadata["content_hash"] = stored.sha256
+                    chunk.metadata["doc_version"] = version
+                try:
+                    self._retriever.index_chunks(chunks)
+                except NotImplementedError as e:
+                    raise IndexingNotSupportedError(
+                        "Document indexing is not supported by the active retrieval backend (e.g. gRPC mode)."
+                    ) from e
+                indexed = True
 
-            scanned_count = sum(1 for p in pages if p.get("is_scanned"))
-            digital_count = len(pages) - scanned_count
+                quality = compute_quality(pages, chunks)
+                committed = registry.commit_version(
+                    doc_name=doc_name,
+                    version=version,
+                    sha256=stored.sha256,
+                    size_bytes=stored.path.stat().st_size,
+                    pages=len(pages),
+                    quality=quality,
+                    chunks=chunks,
+                    source_id=source_id,
+                    run_id=run_id,
+                )
+            except Exception as e:
+                if indexed:
+                    self._retriever.delete_by_doc_version(doc_name, version)
+                detail = e.detail if isinstance(e, DomainError) else str(e)
+                lineage.finish_run(run_id, "failed", error=detail)
+                self._emitter.run_failed(run_id, doc_name, source_uri, detail)
+                raise
 
-            quality = compute_quality(pages, chunks)
-            registry.add_version(
-                doc_name=safe_filename,
-                version=version,
-                sha256=digest,
-                size_bytes=target_path.stat().st_size,
-                pages=len(pages),
-                chunks=indexed_count,
-                quality=quality,
+            self._emitter.run_completed(run_id, doc_name, source_uri, committed)
+            self._switch_live(doc_name, stored.path, previous)
+
+        if quality.warnings:
+            logger.warning("Ingestion quality warnings for '%s': %s", doc_name, quality.warnings)
+
+        scanned_count = sum(1 for p in pages if p.get("is_scanned"))
+        return UploadResponse(
+            filename=doc_name,
+            pages_extracted=len(pages),
+            pages_digital=len(pages) - scanned_count,
+            pages_scanned_ocr=scanned_count,
+            chunks_indexed=len(chunks),
+            status="updated" if version > 1 else "success",
+            message=f"Indexed version {version}." if version > 1 else None,
+            sha256=stored.sha256,
+            version=version,
+            quality=quality,
+        )
+
+    def _extract_and_chunk(self, path: Path, doc_name: str, original_filename: Optional[str]):
+        try:
+            pages = extract_pages_from_document(str(path), ocr_engine=self._ocr_engine)
+        except Exception as e:
+            raise DocumentExtractionError(
+                f"Corrupted or unreadable document '{original_filename}': {e}"
+            ) from e
+
+        errors = [p["error"] for p in pages if p.get("error")]
+        if errors and not any(p.get("text", "").strip() for p in pages):
+            raise DocumentExtractionError(
+                f"Failed to extract text from '{original_filename}': {errors[0]}"
             )
-            if quality.warnings:
-                logger.warning("Ingestion quality warnings for '%s': %s", safe_filename, quality.warnings)
+        for p in pages:
+            p["doc_name"] = doc_name
 
-            return UploadResponse(
-                filename=safe_filename,
-                pages_extracted=len(pages),
-                pages_digital=digital_count,
-                pages_scanned_ocr=scanned_count,
-                chunks_indexed=indexed_count,
-                status="updated" if (is_update or version > 1) else "success",
-                message=f"Indexed version {version}." if version > 1 else None,
-                sha256=digest,
-                version=version,
-                quality=quality,
-            )
-        except Exception:
-            # If extraction or indexing failed, remove the unindexed file so corrupt files aren't kept
-            target_path.unlink(missing_ok=True)
-            raise
+        tokenizer = getattr(self._embedding_model, "tokenizer", None)
+        max_tokens = get_chunk_token_limit(
+            getattr(self._embedding_model, "max_seq_length", None),
+            settings.chunk_size_tokens,
+        )
+        chunks = chunk_document(
+            pages,
+            chunk_size=settings.chunk_size,
+            chunk_overlap=settings.chunk_overlap,
+            tokenizer=tokenizer,
+            max_tokens=max_tokens,
+            overlap_tokens=settings.chunk_overlap_tokens,
+        )
+        return pages, chunks
+
+    def _switch_live(self, doc_name: str, archive_path: Path, previous: Optional[DocumentVersion]) -> None:
+        """After commit: drop the replaced version's chunks and serve the new bytes."""
+        # Previous registered version, or chunks indexed before versioning existed.
+        self._retriever.delete_by_doc_version(doc_name, previous.version if previous else None)
+
+        upload_dir = self._get_upload_dir()
+        served = self._resolve_file(doc_name) or (upload_dir / doc_name)
+        tmp = upload_dir / f".{uuid.uuid4().hex[:12]}.swap"
+        try:
+            shutil.copyfile(archive_path, tmp)
+            os.replace(tmp, served)
+            if served.name != doc_name:
+                # A differently-normalized name on disk: store under the NFC name.
+                os.replace(served, upload_dir / doc_name)
+        finally:
+            tmp.unlink(missing_ok=True)
 
     def list_documents(self) -> List[FileSummary]:
         """List uploads that are actually indexed in the active vector store.

@@ -76,3 +76,14 @@ def test_unversioned_chunk_keeps_legacy_point_id():
     store.upsert_chunks_with_vectors([legacy], _FakeEmbedder().embed_texts(["x"]))
     points, _ = store.client.scroll(collection_name="t", limit=10)
     assert str(points[0].id) == str(uuid.uuid5(uuid.NAMESPACE_DNS, "c9"))
+
+
+def test_delete_unversioned_chunks_only():
+    store = _store()
+    bm25 = BM25Retriever()
+    hybrid = HybridRetriever(LocalRetriever(_FakeEmbedder(), store), bm25)
+    legacy = DocumentChunk(chunk_id="old", doc_name="tài liệu.pdf", page_number=1, text="cũ")
+    hybrid.index_chunks([legacy, _chunk(1)])
+    hybrid.delete_by_doc_version("tài liệu.pdf", None)
+    assert _versions_in(store) == [1]
+    assert [c.metadata.get("doc_version") for c in bm25.chunks] == [1]

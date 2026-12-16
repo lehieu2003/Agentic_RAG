@@ -21,6 +21,8 @@ class IngestionJobStore:
 
     def __init__(self, max_retained: int = MAX_RETAINED_JOBS) -> None:
         self._jobs: "OrderedDict[str, IngestionJobResponse]" = OrderedDict()
+        # Internal per-job data (e.g. the archived upload), never exposed by the API.
+        self._payloads: dict = {}
         self._lock = threading.Lock()
         self._max_retained = max_retained
 
@@ -42,6 +44,14 @@ class IngestionJobStore:
         with self._lock:
             job = self._jobs.get(job_id)
             return job.model_copy() if job else None
+
+    def attach_payload(self, job_id: str, payload) -> None:
+        with self._lock:
+            self._payloads[job_id] = payload
+
+    def payload(self, job_id: str):
+        with self._lock:
+            return self._payloads.get(job_id)
 
     def mark_running(self, job_id: str) -> None:
         with self._lock:
@@ -84,6 +94,7 @@ class IngestionJobStore:
                     IngestionJobStatus.FAILED,
                 ):
                     del self._jobs[job_id]
+                    self._payloads.pop(job_id, None)
                     break
             else:
                 break  # only unfinished jobs remain; keep them

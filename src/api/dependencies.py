@@ -6,6 +6,8 @@ application services via ``Depends`` and never reach into app state, or
 into ``src.config.settings``, themselves.
 """
 
+from pathlib import Path
+
 from fastapi import HTTPException, Request
 
 from src.application.chat_service import ChatService
@@ -15,6 +17,8 @@ from src.application.session_service import SessionService
 from src.config import settings
 from src.rag.agent import AgenticRAG
 from src.storage.document_registry import DocumentRegistry
+from src.storage.file_archive import FileArchive
+from src.storage.lineage_store import LineageStore
 from src.storage.session_store import SessionStore
 
 
@@ -90,6 +94,8 @@ def get_ingestion_service(request: Request) -> IngestionService:
         ocr_engine=getattr(request.app.state, "ocr_engine", None),
         embedding_model=getattr(request.app.state, "embedding_model", None),
         registry=DocumentRegistry(request.app.state.db_pool),
+        lineage=LineageStore(request.app.state.db_pool),
+        archive=FileArchive(Path(settings.upload_dir)),
     )
 
 

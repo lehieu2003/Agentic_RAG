@@ -176,8 +176,11 @@ class QdrantVectorStore:
             logger.warning("Failed to delete vectors for document '%s': %s", doc_name, e)
             return 0
 
-    def delete_by_doc_version(self, doc_name: str, version: int) -> int:
-        """Delete only the vectors of one version of doc_name (NFC or NFD name)."""
+    def delete_by_doc_version(self, doc_name: str, version: Optional[int]) -> int:
+        """Delete only the vectors of one version of doc_name (NFC or NFD name).
+
+        ``version=None`` targets legacy chunks indexed without a ``doc_version``.
+        """
         self._ensure_collection()
         from qdrant_client.http import models
         import unicodedata
@@ -188,7 +191,9 @@ class QdrantVectorStore:
                 points_selector=models.Filter(
                     must=[
                         models.FieldCondition(key="doc_name", match=models.MatchAny(any=values)),
-                        models.FieldCondition(
+                        models.IsEmptyCondition(is_empty=models.PayloadField(key="metadata.doc_version"))
+                        if version is None
+                        else models.FieldCondition(
                             key="metadata.doc_version", match=models.MatchValue(value=int(version))
                         ),
                     ]
