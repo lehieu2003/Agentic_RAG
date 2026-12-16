@@ -1,10 +1,12 @@
 """Message persistence operations for :class:`SessionStore`."""
 
 from typing import Any, Dict, List, Optional
+import unicodedata
 import uuid
 
 from psycopg.types.json import Jsonb
 
+from src.models import AnswerRetrieval
 from src.storage.db import iso_z
 
 _MESSAGE_COLUMNS = (
@@ -35,6 +37,7 @@ class MessageQueriesMixin:
         standalone_question: Optional[str] = None,
         citations: Optional[List[Dict[str, Any]]] = None,
         reasoning_steps: Optional[List[str]] = None,
+        retrievals: Optional[List[AnswerRetrieval]] = None,
     ) -> str:
         """Add a message to a session history and update session's updated_at.
 
@@ -45,6 +48,9 @@ class MessageQueriesMixin:
             standalone_question: Optional rewritten standalone query.
             citations: Optional list of citation dictionaries or models.
             reasoning_steps: Optional list of intermediate reasoning step strings.
+            retrievals: Chunks the answer was built from. When given (even
+                empty) they are stored as lineage in the same transaction and
+                the message is flagged ``lineage_recorded``.
 
         Returns:
             Generated message ID.
@@ -69,11 +75,32 @@ class MessageQueriesMixin:
             conn.execute(
                 """
                 INSERT INTO messages (id, session_id, role, content, standalone_question,
-                                      citations, reasoning_steps, created_at)
-                VALUES (%s, %s, %s, %s, %s, %s, %s, clock_timestamp())
+                                      citations, reasoning_steps, lineage_recorded, created_at)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, clock_timestamp())
                 """,
-                (msg_id, session_id, role, content, standalone_question, citations_json, steps_json),
+                (msg_id, session_id, role, content, standalone_question, citations_json, steps_json,
+                 retrievals is not None),
             )
+            if retrievals:
+                with conn.cursor() as cur:
+                    cur.executemany(
+                        """
+                        INSERT INTO answer_retrievals (message_id, rank, chunk_row_id, chunk_id, doc_name,
+                                                       doc_version, page_number, score, cited)
+                        VALUES (%(message_id)s, %(rank)s,
+                                (SELECT c.id FROM chunks c
+                                 JOIN document_versions dv ON dv.id = c.document_version_id
+                                 WHERE dv.doc_name = %(doc_name)s AND dv.version = %(doc_version)s
+                                   AND c.chunk_id = %(chunk_id)s),
+                                %(chunk_id)s, %(doc_name)s, %(doc_version)s, %(page_number)s,
+                                %(score)s, %(cited)s)
+                        """,
+                        [
+                            {**r.model_dump(), "message_id": msg_id,
+                             "doc_name": unicodedata.normalize("NFC", r.doc_name)}
+                            for r in retrievals
+                        ],
+                    )
             conn.execute(
                 "UPDATE sessions SET updated_at = clock_timestamp() WHERE id = %s",
                 (session_id,),

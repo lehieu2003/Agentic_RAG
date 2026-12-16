@@ -177,6 +177,21 @@ class QAResponse(BaseModel):
     reasoning_steps: Optional[List[str]] = None
     standalone_question: Optional[str] = None
     session_id: Optional[str] = None
+    message_id: Optional[str] = Field(
+        default=None, description="Id of the persisted answer; use it with /messages/{id}/lineage."
+    )
+
+
+class AnswerRetrieval(BaseModel):
+    """One chunk an answer was built from (lineage record)."""
+
+    rank: int
+    chunk_id: str
+    doc_name: str
+    doc_version: Optional[int] = None
+    page_number: int
+    score: Optional[float] = None
+    cited: bool
 
 
 class SessionSummary(BaseModel):
