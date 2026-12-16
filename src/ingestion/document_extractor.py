@@ -44,6 +44,27 @@ def _segment_text(text: str, logical_page_size: int = 2000) -> List[str]:
     return pages if pages else [""]
 
 
+def _extract_html(path: Path) -> List[Dict[str, Any]]:
+    """Main text of an HTML page (one logical page); navigation and footers dropped.
+
+    Falls back to all visible text (scripts/styles removed) when the page has
+    no recognisable main content.
+    """
+    import trafilatura
+    from lxml import html as lxml_html
+
+    doc_name = unicodedata.normalize("NFC", path.name)
+    raw = path.read_bytes().decode("utf-8", errors="replace")
+    text = trafilatura.extract(raw, include_comments=False, include_tables=True, favor_recall=False) or ""
+    if not text.strip():
+        tree = lxml_html.fromstring(raw or "<html/>")
+        for bad in tree.xpath("//script|//style|//noscript"):
+            bad.drop_tree()
+        text = " ".join(tree.text_content().split())
+    return [{"doc_name": doc_name, "page_number": 1, "text": text, "is_scanned": False,
+             "image_bytes": None, "error": None}]
+
+
 def _extract_txt(path: Path, logical_page_size: int = 2000) -> List[Dict[str, Any]]:
     """Extract text from plain text file with logical page segmentation."""
     doc_name = unicodedata.normalize("NFC", path.name)
@@ -213,6 +234,8 @@ def extract_pages_from_document(
         return _extract_docx(path=path, logical_page_size=logical_page_size)
     elif ext == ".txt":
         return _extract_txt(path=path, logical_page_size=logical_page_size)
+    elif ext == ".html":
+        return _extract_html(path=path)
     elif ext in {".png", ".jpg", ".jpeg"}:
         return _extract_image(path=path, ocr_engine=ocr_engine)
     else:

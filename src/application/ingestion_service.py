@@ -50,7 +50,7 @@ logger = logging.getLogger(__name__)
 if TYPE_CHECKING:
     from src.storage.connector_store import ConnectorStore
 
-SUPPORTED_EXTENSIONS = {".pdf", ".docx", ".txt", ".png", ".jpg", ".jpeg"}
+SUPPORTED_EXTENSIONS = {".pdf", ".docx", ".txt", ".html", ".png", ".jpg", ".jpeg"}
 
 
 @dataclass
