@@ -17,6 +17,7 @@ from src.application.lineage_service import LineageService
 from src.application.session_service import SessionService
 from src.config import settings
 from src.rag.agent import AgenticRAG
+from src.storage.connector_store import ConnectorStore
 from src.storage.document_registry import DocumentRegistry
 from src.storage.file_archive import FileArchive
 from src.storage.lineage_store import LineageStore
@@ -98,6 +99,7 @@ def get_ingestion_service(request: Request) -> IngestionService:
         lineage=LineageStore(request.app.state.db_pool),
         archive=FileArchive(Path(settings.upload_dir)),
         emitter=getattr(request.app.state, "lineage_emitter", None),
+        connectors=ConnectorStore(request.app.state.db_pool),
     )
 
 

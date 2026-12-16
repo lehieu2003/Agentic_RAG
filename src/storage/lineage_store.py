@@ -38,13 +38,16 @@ class LineageStore:
             ).fetchone()
         return row["id"]
 
-    def start_run(self, doc_name: str, source_id: Optional[int]) -> uuid.UUID:
-        """Open an ingestion run in status ``running``."""
+    def start_run(
+        self, doc_name: str, source_id: Optional[int], sync_job_id: Optional[uuid.UUID] = None
+    ) -> uuid.UUID:
+        """Open an ingestion run in status ``running`` (linked to a sync job when given)."""
         run_id = uuid.uuid4()
         with self._pool.connection() as conn:
             conn.execute(
-                "INSERT INTO ingestion_runs (id, source_id, doc_name, status) VALUES (%s, %s, %s, 'running')",
-                (run_id, source_id, doc_name),
+                "INSERT INTO ingestion_runs (id, source_id, doc_name, status, sync_job_id) "
+                "VALUES (%s, %s, %s, 'running', %s)",
+                (run_id, source_id, doc_name, sync_job_id),
             )
         return run_id
 
@@ -63,13 +66,25 @@ class LineageStore:
                 (status, error, document_version_id, run_id),
             )
 
-    def fail_stale_runs(self, reason: str = "interrupted: process stopped before the run finished") -> int:
-        """Mark every ``running`` run failed (call at startup: single worker)."""
+    def running_doc_names(self) -> set:
+        """Documents with an ingestion run still marked ``running``."""
+        with self._pool.connection() as conn:
+            rows = conn.execute("SELECT DISTINCT doc_name FROM ingestion_runs WHERE status = 'running'").fetchall()
+        return {r["doc_name"] for r in rows}
+
+    def fail_stale_runs(
+        self, doc_name: str, reason: str = "interrupted: process stopped before the run finished"
+    ) -> int:
+        """Mark ``doc_name``'s ``running`` runs failed.
+
+        Only call while holding the document's lock: a running run of a
+        document nobody has locked belongs to a process that died.
+        """
         with self._pool.connection() as conn:
             return conn.execute(
                 "UPDATE ingestion_runs SET status = 'failed', error = %s, finished_at = clock_timestamp() "
-                "WHERE status = 'running'",
-                (reason,),
+                "WHERE status = 'running' AND doc_name = %s",
+                (reason, doc_name),
             ).rowcount
 
     # ------------------------------------------------------------------ #

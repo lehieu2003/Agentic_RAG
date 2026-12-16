@@ -71,3 +71,9 @@ class ConflictError(DomainError):
 
     status_code = 409
     default_detail = "Request conflicts with the current state."
+
+
+class DocumentOwnedByConnectorError(ConflictError):
+    """The document is managed by a connector; change it at the source."""
+
+    default_detail = "This document is managed by a connector; change it at the source."

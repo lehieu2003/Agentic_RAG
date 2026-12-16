@@ -44,6 +44,17 @@ def _row_to_version(row: Dict[str, Any]) -> DocumentVersion:
     )
 
 
+INDEX_CHANGED_CHANNEL = "index_changed"
+
+
+def notify_index_changed(conn, doc_name: str) -> None:
+    """Tell listeners (the API's BM25) that ``doc_name`` changed.
+
+    Sent inside the writer's transaction, so it is only delivered on commit.
+    """
+    conn.execute("SELECT pg_notify(%s, %s)", (INDEX_CHANGED_CHANNEL, doc_name))
+
+
 class DocumentRegistry:
     """Thin data-access layer over the shared connection pool."""
 
@@ -69,6 +80,17 @@ class DocumentRegistry:
         try:
             conn.execute("SELECT pg_advisory_lock(hashtext(%s))", (doc_name,))
             yield
+        finally:
+            conn.close()
+
+    @contextmanager
+    def try_document_lock(self, doc_name: str) -> Iterator[bool]:
+        """Like :meth:`document_lock` but never waits: yields False when another
+        process holds the lock (i.e. is working on the document right now)."""
+        conn = psycopg.connect(self._pool.conninfo, autocommit=True)
+        try:
+            got = conn.execute("SELECT pg_try_advisory_lock(hashtext(%s)) AS ok", (doc_name,)).fetchone()[0]
+            yield bool(got)
         finally:
             conn.close()
 
@@ -168,15 +190,18 @@ class DocumentRegistry:
                 "document_version_id = %s WHERE id = %s",
                 (version_id, run_id),
             )
+            notify_index_changed(conn, doc_name)
             full = conn.execute(_SELECT + " WHERE dv.id = %s", (version_id,)).fetchone()
         return _row_to_version(full)
 
     def mark_deleted(self, doc_name: str) -> int:
         with self._pool.connection() as conn:
-            return conn.execute(
+            n = conn.execute(
                 "UPDATE document_versions SET status = %s WHERE doc_name = %s AND status = %s",
                 (DELETED, doc_name, ACTIVE),
             ).rowcount
+            notify_index_changed(conn, doc_name)
+            return n
 
     def history(self, doc_name: str) -> List[DocumentVersion]:
         rows = self._fetch(
