@@ -1,16 +1,17 @@
 # Production-style local stack: `docker compose up --build`
 #   - postgres: application database (sessions, document registry, lineage)
 #   - migrate:  one-shot `alembic upgrade head`, runs before the API starts
-#   - api:      FastAPI backend on :8000 (single worker: embedded Qdrant holds
-#               an exclusive file lock; point QDRANT_URL at a Qdrant server to
-#               scale out)
+#   - qdrant:   vector database (REST :6333, gRPC :6334, dashboard
+#               http://localhost:6333/dashboard)
+#   - api:      FastAPI backend on :8000, talks to the qdrant service
 #   - frontend: nginx serving the built SPA on :8080, proxying /api -> api:8000
 #   - marquez / marquez-web (profile `lineage`): OpenLineage backend on :5000
 #               and lineage UI on :3000. Enable with
 #               `docker compose --profile lineage up -d` and set
 #               OPENLINEAGE_URL=http://localhost:5000 (http://marquez:5000 in compose).
 #
-# Local development without the API container: `docker compose up -d postgres`.
+# Local development without the API container: `docker compose up -d postgres qdrant`
+# and QDRANT_URL=http://localhost:6333 in .env.
 #
 # The first `api` boot downloads the embedding and reranker models (~4 GB)
 # into the rag-data volume, so subsequent starts are fast.
@@ -36,6 +37,15 @@ services:
       retries: 10
     restart: unless-stopped
 
+  qdrant:
+    image: qdrant/qdrant:v1.19.1
+    ports:
+      - "6333:6333"
+      - "6334:6334"
+    volumes:
+      - qdrant-data:/qdrant/storage
+    restart: unless-stopped
+
   migrate:
     build: .
     command: ["alembic", "upgrade", "head"]
@@ -53,7 +63,9 @@ services:
     environment:
       DATABASE_URL: *database-url
       UPLOAD_DIR: /data/uploads
-      QDRANT_PATH: /data/qdrant_storage
+      # Overrides .env (which points at localhost for host-side development).
+      QDRANT_URL: http://qdrant:6333
+      QDRANT_API_KEY: ""
       HF_HOME: /data/hf-cache
       # Hardening knobs (all opt-in; uncomment for real deployments):
       # CORS_ALLOW_ORIGINS: http://localhost:8080
@@ -71,6 +83,8 @@ services:
         condition: service_healthy
       migrate:
         condition: service_completed_successfully
+      qdrant:
+        condition: service_started
     restart: unless-stopped
 
   frontend:
@@ -116,3 +130,4 @@ services:
 volumes:
   rag-data:
   pg-data:
+  qdrant-data:

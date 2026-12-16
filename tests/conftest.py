@@ -104,3 +104,17 @@ def clean_db(db_pool):
         if tables:
             conn.execute("TRUNCATE " + ", ".join(f'"{t}"' for t in tables) + " RESTART IDENTITY CASCADE")
     yield
+
+
+@pytest.fixture(autouse=True)
+def isolated_upload_dir(tmp_path, monkeypatch):
+    """Point settings.upload_dir at a per-test temp dir.
+
+    The ingestion switch-over writes the served file to settings.upload_dir;
+    without this, tests that only give FileArchive a temp dir would write
+    into the real data/uploads.
+    """
+    d = tmp_path / "isolated_uploads"
+    d.mkdir()
+    monkeypatch.setattr(settings, "upload_dir", str(d))
+    return d
