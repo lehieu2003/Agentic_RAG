@@ -13,8 +13,9 @@
 # Local development without the API container: `docker compose up -d postgres qdrant`
 # and QDRANT_URL=http://localhost:6333 in .env.
 #
-# The first `api` boot downloads the embedding and reranker models (~4 GB)
-# into the rag-data volume, so subsequent starts are fast.
+# The api container reuses the host Hugging Face cache (~/.cache/huggingface,
+# override with HF_CACHE_DIR); models missing there are downloaded into it.
+# Models run on CPU inside the container (no Apple GPU/MPS in Linux VMs).
 
 x-database-url: &database-url postgresql://rag:rag@postgres:5432/rag
 
@@ -80,6 +81,8 @@ services:
     volumes:
       - rag-data:/data
       - ./data/uploads:/data/uploads   # host uploads shared with the container
+      # Reuse the host's Hugging Face cache: no 4 GB model download on first boot.
+      - ${HF_CACHE_DIR:-~/.cache/huggingface}:/data/hf-cache
     depends_on:
       postgres:
         condition: service_healthy

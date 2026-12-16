@@ -1,0 +1,7 @@
+# Host node_modules hold macOS native binaries (esbuild, rollup); the image
+# installs its own with `npm ci`.
+node_modules
+dist
+coverage
+*.log
+.env*
