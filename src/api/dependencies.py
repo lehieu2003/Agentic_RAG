@@ -13,6 +13,7 @@ from fastapi import HTTPException, Request
 from src.application.chat_service import ChatService
 from src.application.ingestion_jobs import IngestionJobStore
 from src.application.ingestion_service import IngestionService
+from src.application.lineage_service import LineageService
 from src.application.session_service import SessionService
 from src.config import settings
 from src.rag.agent import AgenticRAG
@@ -111,3 +112,8 @@ def get_ingestion_job_store(request: Request) -> IngestionJobStore:
 def get_session_service(request: Request) -> SessionService:
     """Assemble the session-management use-case."""
     return SessionService(session_store=get_session_store(request))
+
+
+def get_lineage_service(request: Request) -> LineageService:
+    """Assemble the read-only lineage use-case."""
+    return LineageService(LineageStore(request.app.state.db_pool))

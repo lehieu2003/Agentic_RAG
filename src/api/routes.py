@@ -9,12 +9,13 @@ for orchestrator probes.
 from fastapi import APIRouter, Depends
 
 from src.api.dependencies import verify_api_key
-from src.api.routers import documents, query, sessions, system
+from src.api.routers import documents, lineage, query, sessions, system
 
 router = APIRouter(prefix="/api/v1")
 router.include_router(system.router)
 router.include_router(documents.router, dependencies=[Depends(verify_api_key)])
 router.include_router(sessions.router, dependencies=[Depends(verify_api_key)])
 router.include_router(query.router, dependencies=[Depends(verify_api_key)])
+router.include_router(lineage.router, dependencies=[Depends(verify_api_key)])
 
 __all__ = ["router"]
