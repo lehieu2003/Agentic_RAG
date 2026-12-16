@@ -64,3 +64,10 @@ class NotFoundError(DomainError):
 
     status_code = 404
     default_detail = "Resource not found."
+
+
+class ConflictError(DomainError):
+    """Request conflicts with the current state (duplicate name, job already active)."""
+
+    status_code = 409
+    default_detail = "Request conflicts with the current state."
