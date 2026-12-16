@@ -12,7 +12,7 @@ import logging
 import os
 import shutil
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, BinaryIO, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, BinaryIO, Dict, List, Optional, Tuple
 import unicodedata
 import uuid
 
@@ -71,7 +71,8 @@ class StoredUpload:
     source_type: str = "upload"
     source_uri: Optional[str] = None
     sync_job_id: Optional[uuid.UUID] = None
-    parent_run_id: Optional[uuid.UUID] = None
+    # (parent run id, parent job name) for the OpenLineage parent facet.
+    parent: Optional[Tuple[uuid.UUID, str]] = None
 
 
 def _sha256_file(path: Path) -> str:
@@ -192,7 +193,7 @@ class IngestionService:
         source_type: str,
         uri: str,
         sync_job_id: Optional[uuid.UUID],
-        parent_run_id: Optional[uuid.UUID] = None,
+        parent: Optional[Tuple[uuid.UUID, str]] = None,
         original_filename: Optional[str] = None,
     ) -> UploadResponse:
         """Ingest one item fetched by a connector as a new version of ``doc_name``.
@@ -212,7 +213,7 @@ class IngestionService:
         return self._process_stored_file(
             StoredUpload(
                 doc_name, archive_path, digest, original_filename=original_filename or path.name,
-                source_type=source_type, source_uri=uri, sync_job_id=sync_job_id, parent_run_id=parent_run_id,
+                source_type=source_type, source_uri=uri, sync_job_id=sync_job_id, parent=parent,
             )
         )
 
@@ -410,7 +411,7 @@ class IngestionService:
             source_uri = stored.source_uri or str(stored.path)
             source_id = lineage.upsert_source(stored.source_type, source_uri, stored.original_filename)
             run_id = lineage.start_run(doc_name, source_id, stored.sync_job_id)
-            self._emitter.run_started(run_id, doc_name, source_uri)
+            self._emitter.run_started(run_id, doc_name, source_uri, parent=stored.parent)
 
             version = None
             try:
@@ -448,10 +449,10 @@ class IngestionService:
                     lineage.finish_run(run_id, "failed", error=detail)
                 except Exception as log_err:
                     logger.warning("Could not record failed run %s: %s", run_id, log_err)
-                self._emitter.run_failed(run_id, doc_name, source_uri, detail)
+                self._emitter.run_failed(run_id, doc_name, source_uri, detail, parent=stored.parent)
                 raise
 
-            self._emitter.run_completed(run_id, doc_name, source_uri, committed)
+            self._emitter.run_completed(run_id, doc_name, source_uri, committed, parent=stored.parent)
             self._switch_live(doc_name, stored.path, previous)
 
         if quality.warnings:

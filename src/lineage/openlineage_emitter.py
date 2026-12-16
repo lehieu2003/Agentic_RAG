@@ -8,7 +8,7 @@ import logging
 import socket
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
-from typing import Any, Dict, Optional, Protocol
+from typing import Any, Dict, Optional, Protocol, Tuple
 from urllib.parse import urlparse
 from uuid import UUID
 
@@ -17,24 +17,44 @@ import attr
 from src.models import DocumentVersion
 
 
+# (parent run id, parent job name): the sync job that caused a document run.
+Parent = Optional[Tuple[UUID, str]]
+
+
 class LineageEmitter(Protocol):
-    def run_started(self, run_id: UUID, doc_name: str, source_uri: str) -> None: ...
+    def run_started(self, run_id: UUID, doc_name: str, source_uri: str, parent: Parent = None) -> None: ...
 
-    def run_completed(self, run_id: UUID, doc_name: str, source_uri: str, version: DocumentVersion) -> None: ...
+    def run_completed(self, run_id: UUID, doc_name: str, source_uri: str, version: DocumentVersion,
+                      parent: Parent = None) -> None: ...
 
-    def run_failed(self, run_id: UUID, doc_name: str, source_uri: str, error: str) -> None: ...
+    def run_failed(self, run_id: UUID, doc_name: str, source_uri: str, error: str, parent: Parent = None) -> None: ...
+
+    def sync_started(self, job_id: UUID, connector_name: str, source_uri: str) -> None: ...
+
+    def sync_completed(self, job_id: UUID, connector_name: str, source_uri: str, counts: Dict[str, int]) -> None: ...
+
+    def sync_failed(self, job_id: UUID, connector_name: str, source_uri: str, error: str) -> None: ...
 
 
 class NullEmitter:
     """No-op emitter (OpenLineage disabled)."""
 
-    def run_started(self, run_id: UUID, doc_name: str, source_uri: str) -> None:
+    def run_started(self, run_id, doc_name, source_uri, parent=None) -> None:
         return None
 
-    def run_completed(self, run_id: UUID, doc_name: str, source_uri: str, version: DocumentVersion) -> None:
+    def run_completed(self, run_id, doc_name, source_uri, version, parent=None) -> None:
         return None
 
-    def run_failed(self, run_id: UUID, doc_name: str, source_uri: str, error: str) -> None:
+    def run_failed(self, run_id, doc_name, source_uri, error, parent=None) -> None:
+        return None
+
+    def sync_started(self, job_id, connector_name, source_uri) -> None:
+        return None
+
+    def sync_completed(self, job_id, connector_name, source_uri, counts) -> None:
+        return None
+
+    def sync_failed(self, job_id, connector_name, source_uri, error) -> None:
         return None
 
 
@@ -98,14 +118,24 @@ class OpenLineageEmitter:
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="openlineage")
 
     # -- public API -------------------------------------------------------- #
-    def run_started(self, run_id: UUID, doc_name: str, source_uri: str) -> None:
-        self._submit("START", run_id, source_uri)
+    def run_started(self, run_id: UUID, doc_name: str, source_uri: str, parent: Parent = None) -> None:
+        self._submit("START", run_id, source_uri, parent=parent)
 
-    def run_completed(self, run_id: UUID, doc_name: str, source_uri: str, version: DocumentVersion) -> None:
-        self._submit("COMPLETE", run_id, source_uri, version=version)
+    def run_completed(self, run_id: UUID, doc_name: str, source_uri: str, version: DocumentVersion,
+                      parent: Parent = None) -> None:
+        self._submit("COMPLETE", run_id, source_uri, version=version, parent=parent)
 
-    def run_failed(self, run_id: UUID, doc_name: str, source_uri: str, error: str) -> None:
-        self._submit("FAIL", run_id, source_uri, error=error)
+    def run_failed(self, run_id: UUID, doc_name: str, source_uri: str, error: str, parent: Parent = None) -> None:
+        self._submit("FAIL", run_id, source_uri, error=error, parent=parent)
+
+    def sync_started(self, job_id: UUID, connector_name: str, source_uri: str) -> None:
+        self._submit("START", job_id, source_uri, job_name=f"sync_{connector_name}")
+
+    def sync_completed(self, job_id: UUID, connector_name: str, source_uri: str, counts: Dict[str, int]) -> None:
+        self._submit("COMPLETE", job_id, source_uri, job_name=f"sync_{connector_name}", counts=counts)
+
+    def sync_failed(self, job_id: UUID, connector_name: str, source_uri: str, error: str) -> None:
+        self._submit("FAIL", job_id, source_uri, job_name=f"sync_{connector_name}", error=error)
 
     def flush(self) -> None:
         """Wait for queued events (tests, shutdown)."""
@@ -122,23 +152,37 @@ class OpenLineageEmitter:
             logger.warning("OpenLineage event not queued: %s", e)
 
     def _emit(self, state: str, run_id: UUID, source_uri: str,
-              version: Optional[DocumentVersion] = None, error: Optional[str] = None) -> None:
+              version: Optional[DocumentVersion] = None, error: Optional[str] = None,
+              parent: Parent = None, job_name: str = None, counts: Optional[Dict[str, int]] = None) -> None:
         try:
-            self._client.emit(self._build_event(state, run_id, source_uri, version, error))
+            self._client.emit(self._build_event(state, run_id, source_uri, version, error,
+                                                parent=parent, job_name=job_name, counts=counts))
         except Exception as e:
             logger.warning("OpenLineage emit (%s) failed: %s", state, e)
 
-    def _build_event(self, state, run_id, source_uri, version, error):
+    def _build_event(self, state, run_id, source_uri, version, error, parent=None, job_name=None, counts=None):
         from openlineage.client.event_v2 import InputDataset, Job, OutputDataset, Run, RunEvent, RunState
-        from openlineage.client.facet_v2 import error_message_run, output_statistics_output_dataset
+        from openlineage.client.facet_v2 import error_message_run, output_statistics_output_dataset, parent_run
 
         run_facets = {}
         if error is not None:
             run_facets["errorMessage"] = error_message_run.ErrorMessageRunFacet(
                 message=error, programmingLanguage="python"
             )
+        if parent is not None:
+            parent_id, parent_job = parent
+            run_facets["parent"] = parent_run.ParentRunFacet(
+                run=parent_run.Run(runId=str(parent_id)),
+                job=parent_run.Job(namespace=self._namespace, name=parent_job),
+            )
+        if counts is not None:
+            output_facets_sync = output_statistics_output_dataset.OutputStatisticsOutputDatasetFacet(
+                rowCount=int(counts.get("added", 0)) + int(counts.get("updated", 0))
+            )
 
         output_facets, dataset_facets = {}, {}
+        if counts is not None:
+            output_facets["outputStatistics"] = output_facets_sync
         if version is not None:
             output_facets["outputStatistics"] = output_statistics_output_dataset.OutputStatisticsOutputDatasetFacet(
                 rowCount=version.chunks
@@ -152,7 +196,7 @@ class OpenLineageEmitter:
             eventType=getattr(RunState, state),
             eventTime=datetime.now(timezone.utc).isoformat(),
             run=Run(runId=str(run_id), facets=run_facets),
-            job=Job(namespace=self._namespace, name=JOB_NAME),
+            job=Job(namespace=self._namespace, name=job_name or JOB_NAME),
             producer=PRODUCER,
             inputs=[InputDataset(namespace=self._file_namespace, name=source_uri)],
             outputs=[OutputDataset(
