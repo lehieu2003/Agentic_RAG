@@ -5,8 +5,58 @@ from typing import Any, Dict, List, Optional
 from pydantic import BaseModel, Field
 
 
+class IngestionQuality(BaseModel):
+    """Data-quality metrics computed for one ingested document version."""
+
+    pages_total: int = 0
+    pages_scanned_ocr: int = 0
+    ocr_ratio: float = 0.0
+    empty_pages: int = 0
+    empty_page_ratio: float = 0.0
+    chunks_total: int = 0
+    chunks_per_page: float = 0.0
+    duplicate_chunks: int = 0
+    duplicate_chunk_ratio: float = 0.0
+    short_chunks: int = 0
+    avg_chunk_chars: float = 0.0
+    avg_chunk_tokens: Optional[float] = None
+    warnings: List[str] = Field(default_factory=list)
+
+
+class DocumentVersion(BaseModel):
+    """One registered version of a document (see ``DocumentRegistry``)."""
+
+    doc_name: str
+    version: int
+    sha256: str
+    size_bytes: int
+    status: str
+    pages: int
+    chunks: int
+    quality: IngestionQuality
+    created_at: str
+
+
+class RegistrySummary(BaseModel):
+    """Aggregate ingestion health across all active documents."""
+
+    active_documents: int
+    superseded_versions: int
+    deleted_versions: int
+    total_chunks: int
+    total_pages: int
+    avg_ocr_ratio: float
+    avg_duplicate_chunk_ratio: float
+    documents_with_warnings: List[str] = Field(default_factory=list)
+
+
 class UploadResponse(BaseModel):
-    """Response returned upon document upload and indexing."""
+    """Response returned upon document upload and indexing.
+
+    ``status`` is one of ``success`` (new document), ``updated`` (same filename,
+    new content -> new version) or ``already_exists`` (identical content already
+    indexed, see ``duplicate_of``).
+    """
 
     filename: str
     pages_extracted: int
@@ -15,6 +65,10 @@ class UploadResponse(BaseModel):
     chunks_indexed: int
     status: str = "success"
     message: Optional[str] = None
+    sha256: Optional[str] = None
+    version: Optional[int] = None
+    duplicate_of: Optional[str] = None
+    quality: Optional[IngestionQuality] = None
 
 
 class IngestionJobStatus(str, Enum):

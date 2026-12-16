@@ -302,6 +302,24 @@ http://localhost:8000/api/v1/files/may_bom_cong_nghiep.pdf#page=3
 ```
 Endpoint bảo vệ an toàn tuyệt đối chống tấn công Path Traversal: các yêu cầu chứa đường dẫn bất thường (ví dụ: `../etc/passwd`) sẽ bị từ chối với mã lỗi `400 Bad Request`.
 
+#### 6.3b. Khử trùng lặp theo nội dung, phiên bản tài liệu & chỉ số chất lượng nạp
+
+Mỗi file upload được băm **SHA-256** và đăng ký vào registry SQLite (`data/document_registry.db`, cấu hình `DOCUMENT_REGISTRY_PATH`):
+
+| Tình huống | Kết quả |
+|---|---|
+| Cùng tên, cùng nội dung | `already_exists` |
+| Cùng tên, **nội dung khác** | `updated` — chunk cũ bị xoá, tài liệu thành **version N+1** (bản cũ đánh dấu `superseded`) |
+| Tên khác, nội dung trùng tài liệu đang active | `already_exists` + `duplicate_of` |
+| Mới hoàn toàn | `success` (version 1) |
+
+Mọi chunk lưu thêm `content_hash` và `doc_version` trong metadata. Mỗi lần nạp tính các chỉ số chất lượng (tỉ lệ trang rỗng, tỉ lệ OCR, chunk trùng, chunk quá ngắn, token trung bình) kèm cảnh báo (`warnings`).
+
+```bash
+curl http://localhost:8000/api/v1/documents/may_bom.pdf/versions   # lịch sử version + hash + chất lượng
+curl http://localhost:8000/api/v1/ingestion/metrics                # tổng hợp sức khỏe nạp dữ liệu
+```
+
 #### 6.4. Đặt câu hỏi Q&A (Kích hoạt Agentic RAG & Ngữ cảnh Đa lượt)
 Gửi câu hỏi tới hệ thống để thực thi quy trình Agentic RAG (Contextualizer -> Query Expansion -> Corrective Retrieval -> Reflection -> Grounding):
 - Truyền `session_id` để duy trì mạch hội thoại đa lượt (multi-turn context). Nếu `session_id` là `null` hoặc không truyền, hệ thống sẽ tự động tạo một phiên trò chuyện mới và trả về `session_id` trong phản hồi.

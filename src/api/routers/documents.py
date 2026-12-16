@@ -16,7 +16,13 @@ from fastapi.responses import FileResponse, JSONResponse
 from src.api.dependencies import get_ingestion_job_store, get_ingestion_service
 from src.application.ingestion_jobs import IngestionJobStore
 from src.application.ingestion_service import IngestionService
-from src.models import FileSummary, IngestionJobResponse, UploadResponse
+from src.models import (
+    DocumentVersion,
+    FileSummary,
+    IngestionJobResponse,
+    RegistrySummary,
+    UploadResponse,
+)
 
 router = APIRouter()
 
@@ -74,6 +80,33 @@ def get_ingestion_job(
     if job is None:
         raise HTTPException(status_code=404, detail="Job not found")
     return job
+
+@router.get(
+    "/documents/{filename}/versions",
+    response_model=List[DocumentVersion],
+    tags=["Quản lý tài liệu (Files)"],
+    summary="Lịch sử phiên bản, mã băm SHA-256 và chất lượng nạp của một tài liệu"
+)
+def document_versions(
+    filename: str,
+    ingestion: Annotated[IngestionService, Depends(get_ingestion_service)],
+) -> List[DocumentVersion]:
+    """Mỗi lần nạp lại cùng tên file với nội dung khác sẽ tạo version mới."""
+    return ingestion.document_history(filename)
+
+
+@router.get(
+    "/ingestion/metrics",
+    response_model=RegistrySummary,
+    tags=["Tải lên tài liệu (Ingestion)"],
+    summary="Chỉ số sức khỏe nạp dữ liệu (OCR ratio, chunk trùng, cảnh báo chất lượng)"
+)
+def ingestion_metrics(
+    ingestion: Annotated[IngestionService, Depends(get_ingestion_service)],
+) -> RegistrySummary:
+    """Tổng hợp chất lượng dữ liệu của mọi tài liệu đang active."""
+    return ingestion.ingestion_metrics()
+
 
 @router.get(
     "/files",
