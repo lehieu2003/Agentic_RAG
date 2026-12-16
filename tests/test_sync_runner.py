@@ -270,3 +270,62 @@ def test_connector_items_survive_nfd_names(env, src_dir):
     status, counts, _ = _sync(env)
     assert counts["unchanged"] == 1 and counts["added"] == 0
     assert _docs(env) == {(unicodedata.normalize("NFC", "demo__máy bơm.txt"), 1)}
+
+
+def _sync_connector(env, connector):
+    job = env.store.enqueue(connector.id, "sync", "manual", False)
+    env.store.claim("test")
+    status, counts = env.runner.run(job)
+    env.store.finish(job.id, status, counts)
+    return status, counts
+
+
+def test_recreated_connector_with_same_name_syncs(env, src_dir):
+    """Delete-and-recreate (what the API tells users to do for identity changes) keeps working."""
+    _write(src_dir / "a.txt", TEXT_A)
+    _sync(env)
+    job = env.store.enqueue(env.connector.id, "delete", "manual", False)
+    env.store.claim("test")
+    status, counts = env.runner.run(job)
+    env.store.finish(job.id, status, counts)
+    again = env.store.create("demo", "folder", {"path": "demo"}, 15)
+    for _ in range(2):
+        status, counts = _sync_connector(env, again)
+        assert status == "succeeded"
+    assert env.store.owner_of("demo__a.txt") == "demo"
+    assert ("demo__a.txt", 2) in _docs(env)
+
+
+def test_doc_name_collision_fails_only_the_colliding_item(env, src_dir):
+    _write(src_dir / "a__b.txt", TEXT_A)
+    (src_dir / "a").mkdir()
+    _write(src_dir / "a" / "b.txt", TEXT_B)
+    _write(src_dir / "c.txt", TEXT_B)
+    status, counts, _ = _sync(env)
+    assert status == "partial"
+    assert (counts["added"], counts["failed"]) == (2, 1)
+    assert {d for d, _ in _docs(env)} == {"demo__a__b.txt", "demo__c.txt"}
+    versions_before = _docs(env)
+    status, counts, _ = _sync(env)
+    assert (status, counts["unchanged"], counts["failed"]) == ("partial", 2, 1)
+    assert _docs(env) == versions_before  # the two items never overwrite each other
+
+
+def test_empty_listing_guard_counts_items_whose_update_failed(env, src_dir, monkeypatch):
+    _write(src_dir / "a.txt", TEXT_A)
+    _sync(env)
+    _write(src_dir / "a.txt", TEXT_B)
+
+    def boom(*a, **k):
+        raise RuntimeError("qdrant down")
+
+    original = env.ingestion.ingest_connector_item
+    monkeypatch.setattr(env.ingestion, "ingest_connector_item", boom)
+    assert _sync(env)[0] == "partial"
+    monkeypatch.setattr(env.ingestion, "ingest_connector_item", original)
+    (src_dir / "a.txt").unlink()
+    job = env.store.enqueue(env.connector.id, "sync", "schedule", False)
+    env.store.claim("test")
+    with pytest.raises(SyncError, match="0 items"):
+        env.runner.run(job)
+    assert _docs(env) == {("demo__a.txt", 1)}

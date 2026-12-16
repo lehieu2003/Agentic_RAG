@@ -32,7 +32,7 @@ def upgrade() -> None:
         CREATE TABLE connector_items (
             connector_id BIGINT NOT NULL REFERENCES connectors (id),
             item_key TEXT NOT NULL,
-            doc_name TEXT NOT NULL UNIQUE,
+            doc_name TEXT NOT NULL,
             fingerprint TEXT,                     -- of the last successfully ingested content
             attempted_fingerprint TEXT,           -- of the last attempt, success or not
             sha256 TEXT,
@@ -42,6 +42,9 @@ def upgrade() -> None:
             last_seen_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
             PRIMARY KEY (connector_id, item_key)
         );
+        -- One live owner per document. Rows of deleted items stay (history) and must not block a
+        -- connector recreated under the same name from adopting the same doc_name again.
+        CREATE UNIQUE INDEX uq_connector_items_live_doc ON connector_items (doc_name) WHERE status <> 'deleted';
 
         CREATE TABLE sync_jobs (
             id UUID PRIMARY KEY,                  -- also the OpenLineage run id of the sync

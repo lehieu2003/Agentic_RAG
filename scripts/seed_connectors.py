@@ -26,7 +26,7 @@ DEMO_CONNECTORS: List[Dict[str, Any]] = [
     {
         "name": "demo-folder",
         "kind": "folder",
-        "config": {"path": "demo", "allow_empty": True},
+        "config": {"path": "demo"},
     },
     {
         "name": "s3-docs",
@@ -35,7 +35,6 @@ DEMO_CONNECTORS: List[Dict[str, Any]] = [
             "bucket": "rag-docs",
             "endpoint_url": "http://s3:8333",
             "credentials_env": "S3",
-            "allow_empty": True,
         },
         "schedule_minutes": 15,
     },

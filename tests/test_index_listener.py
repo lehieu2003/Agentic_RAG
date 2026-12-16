@@ -116,3 +116,28 @@ def test_reconnect_triggers_rebuild(db_pool, qdrant, db_url):
     finally:
         listener.stop()
     assert not any(t.name == "index-change-listener" and t.is_alive() for t in threading.enumerate())
+
+
+def test_full_rebuild_keeps_only_active_versions(monkeypatch):
+    """After missed notifications the rebuild must not resurrect uncommitted or replaced versions."""
+    from types import SimpleNamespace
+
+    from src.api import main
+    from src.retrieval.bm25 import BM25Retriever
+
+    def point(i, doc, version, text):
+        meta = {} if version is None else {"doc_version": version}
+        return SimpleNamespace(id=i, payload={"chunk_id": f"c{i}", "doc_name": doc, "page_number": 1,
+                                              "text": text, "metadata": meta})
+
+    points = [
+        point(1, "x.pdf", 1, "phien ban mot dang dung"),
+        point(2, "x.pdf", 2, "phien ban hai chua commit"),     # crash mid-ingest
+        point(3, "gone.pdf", 1, "tai lieu da xoa"),            # deleted document
+        point(4, "legacy.pdf", None, "tai lieu cu chua dang ky"),  # pre-registry upload
+    ]
+    monkeypatch.setattr(main, "_scroll_all_points", lambda client, collection: iter(points))
+    registry = SimpleNamespace(active_versions=lambda: {"x.pdf": 1})
+    bm25 = BM25Retriever()
+    main._rebuild_bm25(bm25, SimpleNamespace(client=None), registry)
+    assert sorted(c.chunk_id for c in bm25.chunks) == ["c1", "c4"]

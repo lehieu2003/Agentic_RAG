@@ -17,7 +17,7 @@ import hashlib
 import logging
 import tempfile
 from pathlib import Path
-from typing import Callable, Dict, Tuple
+from typing import Callable, Dict, Optional, Tuple
 
 from src.application.ingestion_service import SUPPORTED_EXTENSIONS, IngestionService
 from src.connectors.base import doc_name_for
@@ -51,6 +51,32 @@ def describe_source(connector: Connector) -> str:
     if connector.kind == "s3":
         return f"s3://{cfg.get('bucket', '')}/{cfg.get('prefix', '')}"
     return cfg.get("sitemap_url") or ",".join(cfg.get("urls", []))
+
+
+def _safe_doc_name(connector_name: str, key: str) -> Optional[str]:
+    try:
+        return doc_name_for(connector_name, key)
+    except ValueError:
+        return None
+
+
+def _doc_owners(connector_name: str, listed, known: Dict[str, ConnectorItem]) -> Dict[str, str]:
+    """``doc_name -> item key`` that may use it when several keys map to one name.
+
+    ``a__b.txt`` and ``a/b.txt`` (or NFC/NFD twins) produce the same doc_name; letting both
+    through would make them overwrite each other. The key that already owns the document
+    wins, otherwise the smallest key, so the choice is stable across syncs.
+    """
+    def rank(item):
+        prev = known.get(item.key)
+        return (prev is None or prev.status == "deleted", item.key)
+
+    owners: Dict[str, str] = {}
+    for item in sorted(listed, key=rank):
+        doc = _safe_doc_name(connector_name, item.key)
+        if doc is not None:
+            owners.setdefault(doc, item.key)
+    return owners
 
 
 class SyncRunner:
@@ -97,15 +123,23 @@ class SyncRunner:
             raise SyncError(f"listing failed: {e}") from e
 
         known = self._store.items(connector.id)
-        has_docs = any(i.status == "active" for i in known.values())
+        # Items whose last update failed still have a live version: count them too.
+        has_docs = any(i.status in _LIVE for i in known.values())
         if not listed and has_docs and not (connector.config or {}).get("allow_empty"):
             raise SyncError("source returned 0 items while it has indexed documents; "
                             "set allow_empty to accept an empty source")
 
         live_docs = set(self._ingestion._registry().active_versions())
         parent = (job.id, f"sync_{connector.name}")
+        owners = _doc_owners(connector.name, listed, known)
         with tempfile.TemporaryDirectory(prefix="rag_sync_") as tmp:
             for n, item in enumerate(listed):
+                doc = _safe_doc_name(connector.name, item.key)
+                if doc is not None and owners[doc] != item.key:
+                    logger.warning("Items %r and %r both map to document '%s'; skipping %r",
+                                   owners[doc], item.key, doc, item.key)
+                    counts["failed"] += 1
+                    continue
                 outcome = self._sync_item(job, connector, impl, item, known.get(item.key), live_docs,
                                           Path(tmp) / f"item{n}", parent)
                 counts[outcome] += 1

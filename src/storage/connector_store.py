@@ -271,6 +271,15 @@ class ConnectorStore:
                 (older_than_s, older_than_s),
             ).rowcount
 
+    def fail_running_of(self, worker_id: str, reason: str) -> int:
+        """Fail jobs still marked running by ``worker_id`` (its previous life was interrupted)."""
+        with self._pool.connection() as conn:
+            return conn.execute(
+                "UPDATE sync_jobs SET status = 'failed', finished_at = clock_timestamp(), error = %s "
+                "WHERE status = 'running' AND worker_id = %s",
+                (reason, worker_id),
+            ).rowcount
+
     def job(self, job_id: uuid.UUID) -> Optional[SyncJob]:
         with self._pool.connection() as conn:
             row = conn.execute(f"SELECT {_JOB_COLS} FROM sync_jobs WHERE id = %s", (job_id,)).fetchone()

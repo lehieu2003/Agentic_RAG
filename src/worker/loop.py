@@ -66,7 +66,18 @@ class Worker:
             beater.join()
         return True
 
+    def recover(self) -> int:
+        """Fail jobs this worker id left running before a restart (the id is host-pid, stable in a container)."""
+        n = self.store.fail_running_of(self.worker_id, "worker restarted while the job was running")
+        if n:
+            logger.warning("Marked %d interrupted sync job(s) of %s failed", n, self.worker_id)
+        return n
+
     def run_forever(self, stop: threading.Event) -> None:
+        try:
+            self.recover()
+        except Exception as e:
+            logger.warning("Recovering interrupted jobs failed: %s", e)
         while not stop.is_set():
             try:
                 if self.tick():

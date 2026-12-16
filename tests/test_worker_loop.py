@@ -113,3 +113,18 @@ def test_main_refuses_without_qdrant_url(monkeypatch):
     with pytest.raises(SystemExit) as e:
         main()
     assert "QDRANT_URL" in str(e.value)
+
+
+def test_restarted_worker_fails_its_own_interrupted_job_at_once(store):
+    """A container restart keeps the worker id; its half-done job must not wait 5 min for fail_stale."""
+    mine = store.enqueue(_connector(store, "a").id, "sync", "manual", False)
+    store.claim("host-1")
+    other = store.enqueue(_connector(store, "b").id, "sync", "manual", False)
+    store.claim("other-1")
+    stop = threading.Event()
+    stop.set()
+    Worker(store, FakeRunner(), "host-1", poll_s=0.01).run_forever(stop)
+    interrupted = store.job(mine.id)
+    assert interrupted.status == "failed" and "restarted" in interrupted.error
+    assert store.job(other.id).status == "running"
+    assert store.enqueue(interrupted.connector_id, "sync", "manual", False) is not None

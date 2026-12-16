@@ -31,6 +31,8 @@ def test_seed_idempotent(client):
     assert by_name["s3-docs"]["schedule_minutes"] == 15
     assert by_name["s3-docs"]["config"]["credentials_env"] == "S3"
     assert by_name["fastapi-docs"]["schedule_minutes"] == 60
+    # Demo sources keep the empty-listing guard: a store restarting empty must not wipe documents.
+    assert not any(c["config"].get("allow_empty") for c in listed)
 
 
 def test_seed_reports_rejected_connector(client, monkeypatch):

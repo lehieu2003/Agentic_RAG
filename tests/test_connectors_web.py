@@ -46,9 +46,13 @@ class FakeClock:
         self.now += s
 
 
+PUBLIC_IP = "93.184.216.34"
+
+
 def _conn(site, clock=None, **kw):
     clock = clock or FakeClock()
     client = httpx.Client(transport=httpx.MockTransport(site))
+    kw.setdefault("resolve", lambda host: [PUBLIC_IP])
     return WebConnector(client=client, clock=clock.time, sleep=clock.sleep, **kw)
 
 
@@ -139,3 +143,48 @@ def test_sitemap_unreachable_raises():
     site = Site({f"{BASE}/robots.txt": ""})
     with pytest.raises(httpx.HTTPStatusError):
         list(_conn(site, sitemap_url=f"{BASE}/sitemap.xml").list_items())
+
+
+@pytest.mark.parametrize("ip", ["169.254.169.254", "10.0.0.5", "127.0.0.1", "::1", "172.18.0.3"])
+def test_private_addresses_refused(ip):
+    site = Site({f"{BASE}/robots.txt": "", f"{BASE}/a": "<html><body>secret</body></html>"})
+    conn = _conn(site, urls=[f"{BASE}/a"], resolve=lambda host: [ip])
+    with pytest.raises(ValueError, match="private"):
+        list(conn.list_items())
+    assert site.requests == []
+
+
+def test_private_addresses_allowed_when_opted_in():
+    site = Site({f"{BASE}/robots.txt": "", f"{BASE}/a": "<html><body>ok</body></html>"})
+    conn = _conn(site, urls=[f"{BASE}/a"], resolve=lambda host: ["10.0.0.5"], allow_private=True)
+    assert [i.uri for i in conn.list_items()] == [f"{BASE}/a"]
+
+
+def test_only_http_schemes_accepted():
+    with pytest.raises(ValueError, match="http"):
+        _conn(Site({}), urls=["file:///etc/passwd"])
+
+
+def test_redirect_to_another_host_refused(tmp_path):
+    site = Site({
+        f"{BASE}/robots.txt": "",
+        f"{BASE}/a": lambda r: httpx.Response(302, headers={"location": "http://qdrant:6333/collections"}),
+        "http://qdrant:6333/collections": "internal",
+    })
+    conn = _conn(site, urls=[f"{BASE}/a"])
+    item = next(iter(conn.list_items()))
+    with pytest.raises(ValueError, match="redirect"):
+        conn.fetch(item, tmp_path / "a.html")
+    assert all(r.url.host != "qdrant" for r in site.requests)
+
+
+def test_same_host_redirect_followed(tmp_path):
+    site = Site({
+        f"{BASE}/robots.txt": "",
+        f"{BASE}/a": lambda r: httpx.Response(301, headers={"location": "/b"}),
+        f"{BASE}/b": "<html><body>moved here</body></html>",
+    })
+    conn = _conn(site, urls=[f"{BASE}/a"])
+    item = next(iter(conn.list_items()))
+    conn.fetch(item, tmp_path / "a.html")
+    assert "moved here" in (tmp_path / "a.html").read_text()
