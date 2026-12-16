@@ -337,6 +337,8 @@ curl http://localhost:8000/api/v1/ingestion/metrics                # tổng hợ
 
 **Cập nhật an toàn khi lỗi.** Mỗi phiên bản giữ một bản sao bất biến của file gốc tại `data/uploads/.versions/<sha256>.<ext>`. Chunk của phiên bản mới được index song song với phiên bản đang chạy; chỉ sau khi phiên bản mới commit vào Postgres thì chunk cũ mới bị xoá và file phục vụ mới được thay. Nếu bất kỳ bước nào lỗi, phiên bản đang chạy giữ nguyên (chunk, file, trạng thái `active`). Hai lần upload cùng tên chạy đồng thời được tuần tự hoá bằng Postgres advisory lock.
 
+**Tự sửa khi khởi động.** Khi API khởi động, các ingestion run còn kẹt ở `running` (do process bị dừng giữa chừng) được đánh dấu `failed`, và chunk không thuộc phiên bản `active` nào bị xoá khỏi index. Bước này giả định API chạy **một worker**; chạy nhiều worker cùng lúc có thể đánh dấu nhầm run đang chạy của worker khác.
+
 #### 7.3c. Data Lineage: truy vết câu trả lời về tận nguồn
 
 ```
