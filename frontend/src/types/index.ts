@@ -18,6 +18,8 @@ export interface FileInfo {
   size_bytes?: number;
   uploaded_at?: string;
   file_type?: string;
+  /** Name of the connector managing this document (not deletable from the UI). */
+  connector?: string | null;
 }
 
 export interface FileListResponse {
@@ -127,4 +129,32 @@ export interface SessionDetailResponse {
     standalone_question?: string;
     id?: string;
   }>;
+}
+
+export type SyncJobStatus = 'queued' | 'running' | 'succeeded' | 'partial' | 'failed';
+
+export interface SyncJobInfo {
+  id: string;
+  connector_id: number;
+  kind: 'sync' | 'delete';
+  trigger: 'schedule' | 'manual';
+  retry_failed: boolean;
+  status: SyncJobStatus;
+  counts: Partial<Record<'added' | 'updated' | 'unchanged' | 'deleted' | 'failed' | 'skipped', number>>;
+  error: string | null;
+  queued_at: string;
+  started_at: string | null;
+  finished_at: string | null;
+}
+
+export interface ConnectorInfo {
+  id: number;
+  name: string;
+  kind: 'folder' | 's3' | 'web';
+  config: Record<string, unknown>;
+  schedule_minutes: number | null;
+  enabled: boolean;
+  created_at: string;
+  last_synced_at: string | null;
+  last_job: SyncJobInfo | null;
 }

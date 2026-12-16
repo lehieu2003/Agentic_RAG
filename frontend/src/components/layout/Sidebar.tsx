@@ -4,7 +4,8 @@ import type { FileInfo, SessionSummary } from '../../types';
 import ChatsPanel from './sidebar/ChatsPanel';
 import DocumentsPanel from './sidebar/DocumentsPanel';
 import SidebarErrorBanner from './sidebar/SidebarErrorBanner';
-import SidebarTabs from './sidebar/SidebarTabs';
+import SidebarTabs, { type SidebarTab } from './sidebar/SidebarTabs';
+import SourcesPanel from './sidebar/SourcesPanel';
 
 export interface SidebarProps {
   isOpen: boolean;
@@ -43,7 +44,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   errorMessage,
   onDismissError,
 }) => {
-  const [activeTab, setActiveTab] = useState<'chats' | 'documents'>('chats');
+  const [activeTab, setActiveTab] = useState<SidebarTab>('chats');
   const [localError, setLocalError] = useState<string | null>(null);
 
   if (!isOpen) {
@@ -109,6 +110,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
           onLocalError={setLocalError}
           onDismissError={onDismissError}
         />
+
+        <SourcesPanel isActive={activeTab === 'sources'} />
       </aside>
     </>
   );

@@ -1,9 +1,11 @@
 import React from 'react';
-import { MessageSquare, Files } from 'lucide-react';
+import { MessageSquare, Files, RefreshCw } from 'lucide-react';
+
+export type SidebarTab = 'chats' | 'documents' | 'sources';
 
 export interface SidebarTabsProps {
-  activeTab: 'chats' | 'documents';
-  onChange: (tab: 'chats' | 'documents') => void;
+  activeTab: SidebarTab;
+  onChange: (tab: SidebarTab) => void;
 }
 
 const SidebarTabs: React.FC<SidebarTabsProps> = ({ activeTab, onChange }) => (
@@ -43,6 +45,22 @@ const SidebarTabs: React.FC<SidebarTabsProps> = ({ activeTab, onChange }) => (
     >
       <Files className="w-3.5 h-3.5" />
       <span>Tài liệu</span>
+    </button>
+    <button
+      id="tab-sources"
+      type="button"
+      onClick={() => onChange('sources')}
+      className={`flex-1 flex items-center justify-center gap-1.5 py-1.5 px-3 rounded-lg text-xs transition-all ${
+        activeTab === 'sources'
+          ? 'bg-white/[0.08] text-white shadow-sm font-medium'
+          : 'text-zinc-400 hover:text-white'
+      }`}
+      role="tab"
+      aria-selected={activeTab === 'sources'}
+      aria-controls="panel-sources"
+    >
+      <RefreshCw className="w-3.5 h-3.5" />
+      <span>Nguồn</span>
     </button>
   </div>
 );
