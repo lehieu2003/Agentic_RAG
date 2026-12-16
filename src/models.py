@@ -35,6 +35,9 @@ class DocumentVersion(BaseModel):
     chunks: int
     quality: IngestionQuality
     created_at: str
+    id: Optional[int] = None
+    source_uri: Optional[str] = None
+    ingestion_run_id: Optional[str] = None
 
 
 class RegistrySummary(BaseModel):

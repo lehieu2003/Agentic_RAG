@@ -35,3 +35,13 @@ def test_downgrade_then_upgrade_is_clean(db_url, db_pool):
     finally:
         run_migrations(db_url)
     assert "sessions" in _tables(db_pool)
+
+
+def test_migration_0002_roundtrip(db_url, db_pool):
+    try:
+        downgrade(db_url, "0001_initial")
+        assert "chunks" not in _tables(db_pool)
+        assert "sessions" in _tables(db_pool)
+    finally:
+        run_migrations(db_url)
+    assert {"sources", "ingestion_runs", "chunks", "answer_retrievals"} <= _tables(db_pool)
