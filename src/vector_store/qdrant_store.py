@@ -5,7 +5,7 @@ import uuid
 from pathlib import Path
 from typing import List, Optional
 from qdrant_client import QdrantClient
-from qdrant_client.models import Distance, PointStruct, VectorParams
+from qdrant_client.models import Distance, PayloadSchemaType, PointStruct, VectorParams
 from src.models import DocumentChunk, RetrievalResult
 
 logger = logging.getLogger(__name__)
@@ -98,6 +98,7 @@ class QdrantVectorStore:
                 collection_name=self.collection_name,
                 vectors_config=VectorParams(size=self.vector_size, distance=Distance.COSINE)
             )
+            self._ensure_payload_indexes(existing_schema={})
             self._collection_ready = True
             return
 
@@ -113,6 +114,7 @@ class QdrantVectorStore:
                     f"{self.vector_size} dimensions. Re-create the collection and "
                     f"reindex: python scripts/reindex.py --recreate --yes"
                 )
+            self._ensure_payload_indexes(existing_schema=getattr(info, "payload_schema", None) or {})
         except ValueError:
             raise
         except Exception:
@@ -121,6 +123,27 @@ class QdrantVectorStore:
             pass
 
         self._collection_ready = True
+
+    # Fields used in delete/scroll filters. Qdrant Cloud strict mode rejects
+    # filters on unindexed fields, and indexes keep those filters fast.
+    _PAYLOAD_INDEXES = {
+        "doc_name": PayloadSchemaType.KEYWORD,
+        "metadata.doc_version": PayloadSchemaType.INTEGER,
+    }
+
+    def _ensure_payload_indexes(self, existing_schema: dict) -> None:
+        """Create missing payload indexes (server mode only; local mode ignores them)."""
+        if not self.url:
+            return
+        for field, schema in self._PAYLOAD_INDEXES.items():
+            if field in existing_schema:
+                continue
+            try:
+                self.client.create_payload_index(
+                    collection_name=self.collection_name, field_name=field, field_schema=schema
+                )
+            except Exception as e:
+                logger.warning("Could not create payload index '%s': %s", field, e)
 
     def get_indexed_doc_names(self) -> set:
         """Return the set of distinct document names currently indexed.

@@ -81,3 +81,29 @@ def test_dimension_mismatch_fails_fast(tmp_path: Path):
         )
 
 
+
+
+def test_new_collection_gets_payload_indexes_for_filters():
+    """Filters on doc_name / metadata.doc_version need payload indexes on
+    Qdrant Cloud (strict mode rejects unindexed filters)."""
+    from unittest.mock import MagicMock
+    from qdrant_client.models import PayloadSchemaType
+    from src.vector_store.qdrant_store import QdrantVectorStore
+
+    store = QdrantVectorStore(storage_path=":memory:", collection_name="idx_test", vector_size=4)
+    fake = MagicMock()
+    fake.get_collections.return_value.collections = []
+    store.client = fake
+    store.url = "https://cluster.example"  # indexes only matter on a server
+    store._collection_ready = False
+
+    store._ensure_collection()
+
+    indexed = {
+        c.kwargs["field_name"]: c.kwargs["field_schema"]
+        for c in fake.create_payload_index.call_args_list
+    }
+    assert indexed == {
+        "doc_name": PayloadSchemaType.KEYWORD,
+        "metadata.doc_version": PayloadSchemaType.INTEGER,
+    }
