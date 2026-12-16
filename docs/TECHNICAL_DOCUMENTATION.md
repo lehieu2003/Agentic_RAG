@@ -56,7 +56,7 @@ Hệ thống được thiết kế theo nguyên lý **Clean / Hexagonal Architec
 | **Application** | `src/application/` | Orchestration use-case: `ChatService` (resolve session → nạp lịch sử → gọi agent → persist lượt hội thoại), `IngestionService` (dedup → atomic write → extract/OCR → chunk → index → dọn dẹp khi lỗi), `SessionService` (list/detail/delete/batch-delete) |
 | **Presentation** | `src/api/` | Router mỏng (parse request → gọi service → build response), `dependencies.py` (composition root request-scoped: các typed provider lắp service từ `app.state` qua `Depends`), `error_handlers.py` (map `DomainError` → HTTP contract `{"detail": ...}` tại một điểm duy nhất) |
 | **Agent core** | `src/rag/` | LangGraph workflow 9 node, prompt, citation parsing (`extract_raw_citations`, `strip_citation_markers` là pure functions), guardrails |
-| **Adapter / Infra** | `src/retrieval/`, `src/vector_store/`, `src/storage/`, `src/ingestion/` | Hiện thực hoá interface `BaseRetriever` (Hybrid RRF, BM25, Cross-Encoder, gRPC), Qdrant, SQLite `SessionStore`, extractors |
+| **Adapter / Infra** | `src/retrieval/`, `src/vector_store/`, `src/storage/`, `src/ingestion/` | Hiện thực hoá interface `BaseRetriever` (Hybrid RRF, BM25, Cross-Encoder, gRPC), Qdrant, PostgreSQL `SessionStore` / `DocumentRegistry` / `LineageStore` (Alembic), extractors |
 | **Shared contracts** | `src/models.py`, `src/config.py` | Pydantic models dùng chung và `Settings` (Pydantic Settings + `.env`) |
 
 ```mermaid
@@ -439,7 +439,7 @@ Giao diện người dùng hiện đại được xây dựng hoàn toàn bằng
 - **Phối màu & Thiết kế:** Nền than tối Obsidian `#0d1117`, panel trung tính `#161b22`, điểm nhấn công nghệ xanh Cyan/Blue sắc nét.
 - **Không gian làm việc chia đôi (Split-Screen Workspace):** Tích hợp khung chat tương tác bên trái và trình xem tài liệu (Document Viewer) bên phải.
 - **Trích dẫn thông minh một chạm (One-Click Citation Sync):** Nhấp vào bất kỳ badge trích dẫn hoặc bằng chứng nào sẽ tự động mở tài liệu và nhảy chính xác đến trang nguồn (`#page={page}`).
-- **Quản lý phiên hội thoại & Lịch sử chat (Multi-turn Sessions):** Sidebar quản lý danh sách cuộc hội thoại, chuyển đổi nhanh giữa các phiên và lưu trữ lịch sử bền vững trên máy chủ (SQLite).
+- **Quản lý phiên hội thoại & Lịch sử chat (Multi-turn Sessions):** Sidebar quản lý danh sách cuộc hội thoại, chuyển đổi nhanh giữa các phiên và lưu trữ lịch sử bền vững trên máy chủ (PostgreSQL).
 - **Trực quan hóa Agentic RAG:** Các bước suy luận (Reasoning Steps), huy hiệu chuẩn hóa ngữ cảnh câu hỏi (`standalone_question`), và hộp bằng chứng đối sánh điểm số cosine.
 - **Hỗ trợ công thức Toán học & Markdown:** Tích hợp KaTeX render trực tiếp biểu thức toán học và bảng đặc tả kỹ thuật.
 
@@ -533,7 +533,7 @@ tests/
 ├── test_reranker.py            # Kiểm thử khởi tạo lười (lazy load) và ranking BAAI reranker
 ├── test_retrieval.py           # Kiểm thử giao diện LocalRetriever
 ├── test_session_api.py         # Kiểm thử REST API quản lý session và lịch sử hội thoại
-├── test_session_store.py       # Kiểm thử SQLite SessionStore, cascade deletion, sliding window
+├── test_session_store.py       # Kiểm thử PostgreSQL SessionStore, cascade deletion, sliding window
 ├── test_contextualizer.py      # Kiểm thử Node contextualize query chuẩn hoá câu hỏi đa lượt
 └── test_vector_store.py        # Kiểm thử tích hợp Qdrant Cloud / In-memory
 ```
