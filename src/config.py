@@ -9,6 +9,8 @@ class Settings(BaseSettings):
 
     app_name: str = "Document Q&A Assistant"
     upload_dir: str = "data/uploads"
+    # Root that folder connectors resolve their relative `path` against.
+    sources_root: str = "data/sources"
     # PostgreSQL: sessions, document registry and lineage. Schema via Alembic.
     database_url: str = "postgresql://rag:rag@localhost:5432/rag"
     # OpenLineage endpoint (e.g. Marquez at http://localhost:5000); empty = disabled.
