@@ -204,3 +204,73 @@ def test_concurrent_same_name_uploads_serialize(client, upload_dir):
     assert [v.version for v in history] == [1, 2]
     active = history[-1].version
     assert _indexed_versions("a.pdf") == ({active}, {active})
+
+
+def test_partial_index_failure_removes_new_chunks(client, upload_dir, monkeypatch):
+    """Dense index succeeded, sparse raised: no v2 chunk may stay searchable."""
+    from src.retrieval.bm25 import BM25Retriever
+
+    assert _upload(client, "a.pdf", A).status_code == 200
+
+    def sparse_boom(self, chunks):
+        raise RuntimeError("bm25 down")
+
+    monkeypatch.setattr(BM25Retriever, "index_chunks", sparse_boom)
+    assert _upload(client, "a.pdf", B).status_code >= 500
+    assert _indexed_versions("a.pdf") == ({1}, {1})
+
+
+def test_same_bytes_reindex_when_missing_from_index(client):
+    """Points lost (collection reset): re-uploading the same file must re-index it."""
+    assert _upload(client, "a.pdf", A).status_code == 200
+    app.state.retriever.delete_by_doc_name("a.pdf")
+    r = _upload(client, "a.pdf", A)
+    assert r.status_code == 200 and r.json()["status"] != "already_exists", r.text
+    dense, sparse = _indexed_versions("a.pdf")
+    assert dense == sparse == {2}
+
+
+def _service(upload_dir):
+    pool = app.state.db_pool
+    return IngestionService(
+        retriever=app.state.retriever, ocr_engine=app.state.ocr_engine,
+        embedding_model=app.state.embedding_model, registry=DocumentRegistry(pool),
+        lineage=LineageStore(pool), archive=FileArchive(upload_dir),
+    )
+
+
+def test_delete_during_update_stays_deleted(client, upload_dir, monkeypatch):
+    """A delete issued while an update is in flight wins after the update finishes."""
+    assert _upload(client, "a.pdf", A).status_code == 200
+    started, proceed = threading.Event(), threading.Event()
+    original = IngestionService._extract_and_chunk
+
+    def slow_extract(self, *args, **kwargs):
+        started.set()
+        proceed.wait(10)
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(IngestionService, "_extract_and_chunk", slow_extract)
+    service = _service(upload_dir)
+    errors = []
+
+    def run(fn):
+        try:
+            fn()
+        except Exception as e:  # pragma: no cover - surfaced below
+            errors.append(e)
+
+    t_up = threading.Thread(target=run, args=(lambda: service.ingest("a.pdf", io.BytesIO(B)),))
+    t_up.start()
+    assert started.wait(10)
+    t_del = threading.Thread(target=run, args=(lambda: service.delete_document("a.pdf"),))
+    t_del.start()
+    t_del.join(0.5)
+    proceed.set()
+    t_up.join(30)
+    t_del.join(30)
+
+    assert not errors
+    assert DocumentRegistry(app.state.db_pool).latest_active("a.pdf") is None
+    assert _indexed_versions("a.pdf") == (set(), set())
+    assert not (upload_dir / "a.pdf").exists()

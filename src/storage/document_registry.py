@@ -10,6 +10,7 @@ from contextlib import contextmanager
 from typing import Any, Dict, Iterator, List, Optional
 from uuid import UUID
 
+import psycopg
 from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool
 
@@ -59,12 +60,22 @@ class DocumentRegistry:
     def document_lock(self, doc_name: str) -> Iterator[None]:
         """Serialize work on one document name across threads and processes.
 
-        Transaction-scoped Postgres advisory lock on a dedicated connection,
-        released when the block exits.
+        Session-level Postgres advisory lock on a dedicated connection outside
+        the pool: the locked work borrows pool connections freely, so holding
+        (or waiting for) the lock can never starve the pool. Closing the
+        connection releases the lock even if the process dies.
         """
-        with self._pool.connection() as conn:
-            conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (doc_name,))
+        conn = psycopg.connect(self._pool.conninfo, autocommit=True)
+        try:
+            conn.execute("SELECT pg_advisory_lock(hashtext(%s))", (doc_name,))
             yield
+        finally:
+            conn.close()
+
+    def active_versions(self) -> Dict[str, int]:
+        """Active version number of every live document."""
+        rows = self._fetch("SELECT doc_name, version FROM document_versions WHERE status = %s", (ACTIVE,))
+        return {r["doc_name"]: r["version"] for r in rows}
 
     def next_version(self, doc_name: str) -> int:
         rows = self._fetch("SELECT MAX(version) AS v FROM document_versions WHERE doc_name = %s", (doc_name,))

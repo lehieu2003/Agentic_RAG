@@ -36,6 +36,10 @@ class BaseRetriever(ABC):
         """Delete the chunks of one version of doc_name, keeping other versions."""
         raise NotImplementedError("Version-scoped deletion not supported by this retriever implementation.")
 
+    def get_indexed_versions(self) -> set:
+        """Distinct (doc_name, doc_version) pairs in the index; version None = legacy chunk."""
+        return set()
+
     def get_indexed_doc_names(self) -> set:
         """Return distinct document names currently indexed in the backend."""
         return set()

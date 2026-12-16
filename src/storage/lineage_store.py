@@ -63,6 +63,15 @@ class LineageStore:
                 (status, error, document_version_id, run_id),
             )
 
+    def fail_stale_runs(self, reason: str = "interrupted: process stopped before the run finished") -> int:
+        """Mark every ``running`` run failed (call at startup: single worker)."""
+        with self._pool.connection() as conn:
+            return conn.execute(
+                "UPDATE ingestion_runs SET status = 'failed', error = %s, finished_at = clock_timestamp() "
+                "WHERE status = 'running'",
+                (reason,),
+            ).rowcount
+
     # ------------------------------------------------------------------ #
     # Lineage queries
     # ------------------------------------------------------------------ #

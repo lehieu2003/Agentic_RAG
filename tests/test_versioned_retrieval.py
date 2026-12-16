@@ -87,3 +87,13 @@ def test_delete_unversioned_chunks_only():
     hybrid.delete_by_doc_version("tài liệu.pdf", None)
     assert _versions_in(store) == [1]
     assert [c.metadata.get("doc_version") for c in bm25.chunks] == [1]
+
+
+def test_get_indexed_versions():
+    store = _store()
+    vec = _FakeEmbedder().embed_texts(["x"])
+    store.upsert_chunks_with_vectors([_chunk(1), _chunk(2, chunk_id="c2")], vec + vec)
+    legacy = DocumentChunk(chunk_id="old", doc_name="b.pdf", page_number=1, text="x")
+    store.upsert_chunks_with_vectors([legacy], vec)
+    hybrid = HybridRetriever(LocalRetriever(_FakeEmbedder(), store), BM25Retriever())
+    assert hybrid.get_indexed_versions() == {("tài liệu.pdf", 1), ("tài liệu.pdf", 2), ("b.pdf", None)}

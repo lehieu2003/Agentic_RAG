@@ -150,6 +150,22 @@ class QdrantVectorStore:
             logger.warning("Failed to list indexed documents from Qdrant: %s", e)
             return doc_names
 
+    def get_indexed_versions(self) -> set:
+        """Distinct (doc_name, doc_version) pairs; doc_version None marks legacy chunks."""
+        self._ensure_collection()
+        pairs: set = set()
+        offset = None
+        while True:
+            points, offset = self.client.scroll(
+                collection_name=self.collection_name, limit=1000, offset=offset,
+                with_payload=["doc_name", "metadata.doc_version"],
+            )
+            for p in points:
+                payload = p.payload or {}
+                pairs.add((payload.get("doc_name"), (payload.get("metadata") or {}).get("doc_version")))
+            if offset is None:
+                return pairs
+
     def delete_by_doc_name(self, doc_name: str) -> int:
         """Delete all vectors and payload matching doc_name (in both NFC and NFD forms)."""
         self._ensure_collection()

@@ -344,7 +344,8 @@ class IngestionService:
 
         with registry.document_lock(doc_name):
             previous = registry.latest_active(doc_name)
-            if previous is not None and previous.sha256 == stored.sha256:
+            live = {unicodedata.normalize("NFC", d) for d in self._retriever.get_indexed_doc_names()}
+            if previous is not None and previous.sha256 == stored.sha256 and doc_name in live:
                 # A concurrent upload of the same content won the race.
                 self._record_skipped(doc_name)
                 return self._already_exists_response(
@@ -356,9 +357,9 @@ class IngestionService:
             run_id = lineage.start_run(doc_name, source_id)
             self._emitter.run_started(run_id, doc_name, source_uri)
 
-            version = registry.next_version(doc_name)
-            indexed = False
+            version = None
             try:
+                version = registry.next_version(doc_name)
                 pages, chunks = self._extract_and_chunk(stored.path, doc_name, stored.original_filename)
                 for chunk in chunks:
                     chunk.metadata["content_hash"] = stored.sha256
@@ -369,7 +370,6 @@ class IngestionService:
                     raise IndexingNotSupportedError(
                         "Document indexing is not supported by the active retrieval backend (e.g. gRPC mode)."
                     ) from e
-                indexed = True
 
                 quality = compute_quality(pages, chunks)
                 committed = registry.commit_version(
@@ -384,10 +384,15 @@ class IngestionService:
                     run_id=run_id,
                 )
             except Exception as e:
-                if indexed:
-                    self._retriever.delete_by_doc_version(doc_name, version)
                 detail = e.detail if isinstance(e, DomainError) else str(e)
-                lineage.finish_run(run_id, "failed", error=detail)
+                if version is not None:
+                    # Indexing may have written part of the batch (dense before
+                    # sparse, Qdrant in batches) before failing: always clean up.
+                    self._safe_delete_version(doc_name, version)
+                try:
+                    lineage.finish_run(run_id, "failed", error=detail)
+                except Exception as log_err:
+                    logger.warning("Could not record failed run %s: %s", run_id, log_err)
                 self._emitter.run_failed(run_id, doc_name, source_uri, detail)
                 raise
 
@@ -410,6 +415,36 @@ class IngestionService:
             version=version,
             quality=quality,
         )
+
+    def _safe_delete_version(self, doc_name: str, version: Optional[int]) -> None:
+        try:
+            self._retriever.delete_by_doc_version(doc_name, version)
+        except Exception as e:
+            logger.warning("Could not remove chunks of '%s' v%s: %s", doc_name, version, e)
+
+    def reconcile(self) -> Dict[str, int]:
+        """Repair state left by a crash (run at startup, single worker).
+
+        Marks ``running`` ingestion runs failed and removes index entries that
+        are not the active version of a document: uncommitted versions,
+        chunks of deleted documents, and legacy chunks of documents that now
+        have a registered version. Legacy chunks of never-registered
+        documents are kept.
+        """
+        stale = self._lineage_store().fail_stale_runs()
+        active = self._registry().active_versions()
+        orphans = set()
+        for doc_name, version in self._retriever.get_indexed_versions():
+            name = unicodedata.normalize("NFC", doc_name or "")
+            current = active.get(name)
+            if (current is not None and version != current) or (current is None and version is not None):
+                orphans.add((doc_name, version))
+        for doc_name, version in orphans:
+            self._safe_delete_version(doc_name, version)
+        if stale or orphans:
+            logger.warning("Ingestion reconcile: %d stale run(s) failed, %d orphan version(s) removed",
+                           stale, len(orphans))
+        return {"stale_runs": stale, "orphan_versions": len(orphans)}
 
     def _extract_and_chunk(self, path: Path, doc_name: str, original_filename: Optional[str]):
         try:
@@ -528,20 +563,26 @@ class IngestionService:
         return self._registry().summary()
 
     def delete_document(self, filename: str) -> Dict[str, Any]:
-        """Delete a document everywhere: vectors, BM25, and the stored file."""
+        """Delete a document everywhere: vectors, BM25, and the served file.
+
+        Runs under the per-document lock, so it never interleaves with an
+        in-flight update (which would otherwise re-publish the document).
+        The archived versions and chunk records stay for lineage.
+        """
         raw_name = Path(filename).name
         safe_filename = unicodedata.normalize("NFC", raw_name)
 
-        file_path = self._resolve_file(safe_filename)
+        with self._registry().document_lock(safe_filename):
+            file_path = self._resolve_file(safe_filename)
 
-        deleted_chunks = 0
-        if self._retriever is not None:
-            deleted_chunks = self._retriever.delete_by_doc_name(safe_filename)
+            deleted_chunks = 0
+            if self._retriever is not None:
+                deleted_chunks = self._retriever.delete_by_doc_name(safe_filename)
 
-        file_existed = file_path is not None
-        if file_path is not None:
-            file_path.unlink(missing_ok=True)
-        self._registry().mark_deleted(safe_filename)
+            file_existed = file_path is not None
+            if file_path is not None:
+                file_path.unlink(missing_ok=True)
+            self._registry().mark_deleted(safe_filename)
 
         return {
             "status": "success",
