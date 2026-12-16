@@ -5,10 +5,10 @@ loading, agent invocation, and message persistence live in one testable
 place, independent of the web framework.
 """
 
-from typing import Any, Optional
+from typing import Any, List, Optional
 
 from src.domain.exceptions import RetrievalError
-from src.models import QAResponse
+from src.models import AnswerRetrieval, QAResponse
 from src.storage.session_store import SessionStore
 
 # Number of previous messages loaded as conversational context for the agent.
@@ -52,10 +52,10 @@ class ChatService:
         except Exception as e:
             raise RetrievalError(f"Retrieval failure: {str(e)}") from e
 
-        # 4. Persist user and assistant messages
-        self._persist_turn(resolved_session_id, question, response)
+        # 4. Persist user and assistant messages (with the answer's lineage)
+        message_id = self._persist_turn(resolved_session_id, question, response)
 
-        return response.model_copy(update={"session_id": resolved_session_id})
+        return response.model_copy(update={"session_id": resolved_session_id, "message_id": message_id})
 
     def answer_stream(
         self,
@@ -98,14 +98,16 @@ class ChatService:
             return
 
         try:
-            self._persist_turn(resolved_session_id, question, final_response)
+            message_id = self._persist_turn(resolved_session_id, question, final_response)
         except Exception as e:
             yield {"type": "error", "detail": f"Failed to persist the conversation: {str(e)}"}
             return
 
         yield {
             "type": "answer",
-            "response": final_response.model_copy(update={"session_id": resolved_session_id}),
+            "response": final_response.model_copy(
+                update={"session_id": resolved_session_id, "message_id": message_id}
+            ),
         }
         yield {"type": "done", "session_id": resolved_session_id}
 
@@ -125,20 +127,38 @@ class ChatService:
             )
         return self._session_store.create_session(title=session_title)
 
-    def _persist_turn(self, session_id: str, question: str, response: QAResponse) -> None:
-        """Store both sides of the completed turn."""
+    @staticmethod
+    def _build_retrievals(response: QAResponse) -> List[AnswerRetrieval]:
+        """Lineage rows for the chunks handed to the generator, in rank order."""
+        cited = {(c.doc_name, c.page_number) for c in response.citations}
+        return [
+            AnswerRetrieval(
+                rank=rank,
+                chunk_id=r.chunk.chunk_id,
+                doc_name=r.chunk.doc_name,
+                doc_version=(r.chunk.metadata or {}).get("doc_version"),
+                page_number=r.chunk.page_number,
+                score=r.score,
+                cited=(r.chunk.doc_name, r.chunk.page_number) in cited,
+            )
+            for rank, r in enumerate(response.retrieved_chunks, start=1)
+        ]
+
+    def _persist_turn(self, session_id: str, question: str, response: QAResponse) -> str:
+        """Store both sides of the completed turn; returns the answer's message id."""
         self._session_store.add_message(
             session_id=session_id,
             role="user",
             content=question,
         )
-        self._session_store.add_message(
+        return self._session_store.add_message(
             session_id=session_id,
             role="assistant",
             content=response.answer,
             standalone_question=response.standalone_question,
             citations=response.citations,
             reasoning_steps=response.reasoning_steps,
+            retrievals=self._build_retrievals(response),
         )
 
 

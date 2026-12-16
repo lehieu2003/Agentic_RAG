@@ -2,7 +2,6 @@ import pytest
 from fastapi.testclient import TestClient
 from src.api.main import app
 from src.config import settings
-from src.storage.session_store import SessionStore
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -15,11 +14,8 @@ def isolated_upload_dir(tmp_path_factory):
 
 
 @pytest.fixture(scope="module")
-def client(tmp_path_factory):
-    db_path = str(tmp_path_factory.mktemp("db") / "api_test_chat.db")
+def client():
     with TestClient(app) as test_client:
-        # Assign after startup: the lifespan replaces app.state.session_store.
-        app.state.session_store = SessionStore(db_path=db_path)
         yield test_client
 
 
@@ -154,8 +150,8 @@ def test_batch_delete_sessions_api(client):
 
 
 
-def test_tests_never_use_real_chat_history(client):
-    from pathlib import Path
-    real = Path("data/chat_history.db").resolve()
-    assert Path(settings.session_db_path).resolve() != real
-    assert Path(app.state.session_store.db_path).resolve() != real
+def test_tests_never_use_real_database(client):
+    from psycopg.conninfo import conninfo_to_dict
+
+    assert conninfo_to_dict(settings.database_url)["dbname"] == "rag_test"
+    assert conninfo_to_dict(app.state.db_pool.conninfo)["dbname"] == "rag_test"

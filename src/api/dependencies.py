@@ -6,14 +6,20 @@ application services via ``Depends`` and never reach into app state, or
 into ``src.config.settings``, themselves.
 """
 
+from pathlib import Path
+
 from fastapi import HTTPException, Request
 
 from src.application.chat_service import ChatService
 from src.application.ingestion_jobs import IngestionJobStore
 from src.application.ingestion_service import IngestionService
+from src.application.lineage_service import LineageService
 from src.application.session_service import SessionService
 from src.config import settings
 from src.rag.agent import AgenticRAG
+from src.storage.document_registry import DocumentRegistry
+from src.storage.file_archive import FileArchive
+from src.storage.lineage_store import LineageStore
 from src.storage.session_store import SessionStore
 
 
@@ -42,7 +48,7 @@ def get_session_store(request: Request) -> SessionStore:
     """Return the app-level session store, creating it on first use."""
     session_store = getattr(request.app.state, "session_store", None)
     if session_store is None:
-        session_store = SessionStore(db_path=settings.session_db_path)
+        session_store = SessionStore(request.app.state.db_pool)
         request.app.state.session_store = session_store
     return session_store
 
@@ -88,6 +94,10 @@ def get_ingestion_service(request: Request) -> IngestionService:
         retriever=getattr(request.app.state, "retriever", None),
         ocr_engine=getattr(request.app.state, "ocr_engine", None),
         embedding_model=getattr(request.app.state, "embedding_model", None),
+        registry=DocumentRegistry(request.app.state.db_pool),
+        lineage=LineageStore(request.app.state.db_pool),
+        archive=FileArchive(Path(settings.upload_dir)),
+        emitter=getattr(request.app.state, "lineage_emitter", None),
     )
 
 
@@ -103,3 +113,8 @@ def get_ingestion_job_store(request: Request) -> IngestionJobStore:
 def get_session_service(request: Request) -> SessionService:
     """Assemble the session-management use-case."""
     return SessionService(session_store=get_session_store(request))
+
+
+def get_lineage_service(request: Request) -> LineageService:
+    """Assemble the read-only lineage use-case."""
+    return LineageService(LineageStore(request.app.state.db_pool))

@@ -24,6 +24,11 @@ from src.retrieval.bm25 import BM25Retriever
 from src.retrieval.hybrid import HybridRetriever
 from src.retrieval.local import LocalRetriever
 from src.retrieval.reranker import CrossEncoderReranker
+from src.lineage.openlineage_emitter import build_emitter
+from src.application.ingestion_service import IngestionService
+from src.storage.db import create_pool
+from src.storage.document_registry import DocumentRegistry
+from src.storage.lineage_store import LineageStore
 from src.storage.session_store import SessionStore
 from src.vector_store.embedding import EmbeddingModel
 from src.vector_store.qdrant_store import QdrantVectorStore
@@ -147,6 +152,12 @@ def _cors_origins() -> List[str]:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Initialize resources on application startup and teardown on shutdown."""
+    # 0. PostgreSQL pool shared by the session store, registry and lineage.
+    #    Schema is managed by Alembic (`alembic upgrade head`), not at startup.
+    app.state.db_pool = create_pool(settings.database_url)
+    # OpenLineage events for ingestion runs (no-op unless OPENLINEAGE_URL is set).
+    app.state.lineage_emitter = build_emitter(settings)
+
     # 1. OCR Engine
     app.state.ocr_engine = OcrEngine()
 
@@ -205,6 +216,17 @@ async def lifespan(app: FastAPI):
     )
     app.state.retriever = hybrid_retriever
 
+    # Repair what a crash mid-ingestion left behind: runs stuck in 'running',
+    # chunks of uncommitted versions. Single-worker assumption (see docs).
+    try:
+        IngestionService(
+            retriever=hybrid_retriever,
+            registry=DocumentRegistry(app.state.db_pool),
+            lineage=LineageStore(app.state.db_pool),
+        ).reconcile()
+    except Exception as e:
+        logger.warning("Ingestion reconcile at startup failed: %s", e)
+
     # Cross-Encoder Reranker
     reranker = CrossEncoderReranker(model_name=settings.reranker_model)
     app.state.reranker = reranker
@@ -243,7 +265,7 @@ async def lifespan(app: FastAPI):
     )
 
     # 5. Session Store for multi-turn conversation memory
-    app.state.session_store = SessionStore(db_path=settings.session_db_path)
+    app.state.session_store = SessionStore(app.state.db_pool)
 
     try:
         yield
@@ -254,6 +276,9 @@ async def lifespan(app: FastAPI):
                 app.state.vector_store.close()
             except Exception:
                 pass
+        if hasattr(app.state.lineage_emitter, "close"):
+            app.state.lineage_emitter.close()
+        app.state.db_pool.close()
 
 
 app = FastAPI(

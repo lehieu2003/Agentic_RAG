@@ -131,6 +131,16 @@ class HybridRetriever(BaseRetriever):
 
         return max(dense_del, sparse_del)
 
+    def delete_by_doc_version(self, doc_name: str, version: int) -> int:
+        """Delete one version of doc_name from both dense and sparse stores."""
+        dense_del = self.dense_retriever.delete_by_doc_version(doc_name, version)
+        sparse_del = self.sparse_retriever.delete_by_doc_version(doc_name, version)
+        return max(dense_del, sparse_del)
+
+    def get_indexed_versions(self) -> set:
+        """Distinct (doc_name, doc_version) pairs in the primary dense store."""
+        return self.dense_retriever.get_indexed_versions()
+
     def get_indexed_doc_names(self) -> Set[str]:
         """Return distinct document names currently indexed in the primary dense store."""
         if hasattr(self.dense_retriever, "get_indexed_doc_names"):

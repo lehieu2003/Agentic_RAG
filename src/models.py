@@ -35,6 +35,9 @@ class DocumentVersion(BaseModel):
     chunks: int
     quality: IngestionQuality
     created_at: str
+    id: Optional[int] = None
+    source_uri: Optional[str] = None
+    ingestion_run_id: Optional[str] = None
 
 
 class RegistrySummary(BaseModel):
@@ -174,6 +177,74 @@ class QAResponse(BaseModel):
     reasoning_steps: Optional[List[str]] = None
     standalone_question: Optional[str] = None
     session_id: Optional[str] = None
+    message_id: Optional[str] = Field(
+        default=None, description="Id of the persisted answer; use it with /messages/{id}/lineage."
+    )
+
+
+class AnswerRetrieval(BaseModel):
+    """One chunk an answer was built from (lineage record)."""
+
+    rank: int
+    chunk_id: str
+    doc_name: str
+    doc_version: Optional[int] = None
+    page_number: int
+    score: Optional[float] = None
+    cited: bool
+
+
+class LineageChunk(BaseModel):
+    """A chunk an answer used, traced to its document version and source."""
+
+    rank: int
+    score: Optional[float] = None
+    cited: bool
+    chunk_id: str
+    page_number: int
+    text: Optional[str] = None
+    doc_name: str
+    doc_version: Optional[int] = None
+    sha256: Optional[str] = None
+    quality: Optional[IngestionQuality] = None
+    ingested_at: Optional[str] = None
+    ingestion_run_id: Optional[str] = None
+    source_type: Optional[str] = None
+    source_uri: Optional[str] = None
+    original_name: Optional[str] = None
+
+
+class MessageLineage(BaseModel):
+    """Lineage of one answer: answer -> chunks -> document versions -> sources."""
+
+    message_id: str
+    session_id: str
+    created_at: str
+    answer: str
+    lineage_available: bool = Field(
+        ..., description="False for answers stored before lineage was recorded."
+    )
+    chunks: List[LineageChunk] = Field(default_factory=list)
+
+
+class VersionUsage(BaseModel):
+    """One answer that used a given document version."""
+
+    message_id: str
+    session_id: str
+    created_at: str
+    question: Optional[str] = None
+    chunks_used: int
+    cited: bool
+
+
+class VersionUsagesResponse(BaseModel):
+    """Answers that used one document version (impact analysis)."""
+
+    doc_name: str
+    version: int
+    total: int
+    items: List[VersionUsage] = Field(default_factory=list)
 
 
 class SessionSummary(BaseModel):

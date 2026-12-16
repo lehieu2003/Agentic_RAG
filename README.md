@@ -17,8 +17,10 @@ src/
 ├── retrieval/      # BaseRetriever port: Hybrid (RRF) · BM25 · Cross-Encoder · gRPC
 ├── vector_store/   # EmbeddingModel (E5) · Qdrant
 ├── ingestion/      # Extract (PyMuPDF/OCR/DOCX/TXT) · semantic chunker
-├── storage/        # SQLite SessionStore (schema + queries)
+├── storage/        # PostgreSQL: SessionStore · DocumentRegistry · LineageStore · FileArchive
+├── lineage/        # OpenLineage emitter (Marquez)
 └── eval/           # Benchmark Recall@K · synthetic QA + LLM judge
+alembic/            # Migration schema PostgreSQL (0001 initial → 0002 lineage)
 ```
 
 ### Sơ đồ tổng thể hệ thống (System Overview)
@@ -123,7 +125,7 @@ src/
 
 2. **Multi-turn Conversational Memory & Dynamic Session Management**:
    - **History-aware Contextualizer**: Node `rephrase_question` phân tích ngữ cảnh lịch sử hội thoại gần nhất và viết lại các câu hỏi kế tiếp mơ hồ (ví dụ: *"Áp suất của nó là bao nhiêu?"* -> *"Áp suất làm việc tối đa của máy bơm công nghiệp ly tâm là bao nhiêu?"*) để truy xuất chính xác tài liệu liên quan mà vẫn bảo toàn câu hỏi nguyên bản của người dùng trên giao diện.
-   - **Persistent SQLite Session Store**: Lưu trữ phiên và tin nhắn bền vững tại `data/chat_history.db` (hỗ trợ foreign key cascade deletion khi xóa phiên), tích hợp cơ chế sliding window context giới hạn số lượt hội thoại gần nhất nạp vào prompt nhằm tối ưu hóa chi phí token.
+   - **Persistent PostgreSQL Session Store**: Lưu trữ phiên và tin nhắn bền vững trong PostgreSQL (schema quản lý bằng Alembic, foreign key cascade deletion khi xóa phiên), tích hợp cơ chế sliding window context giới hạn số lượt hội thoại gần nhất nạp vào prompt nhằm tối ưu hóa chi phí token.
    - **Automatic Session Title Generation**: Tự động tạo tiêu đề ngắn gọn từ câu hỏi đầu tiên của người dùng khi khởi tạo phiên mới.
    - **Giao diện React SPA**: Quản lý danh sách cuộc trò chuyện gần đây ở Sidebar (chọn, chuyển đổi, xóa phiên) với trạng thái lưu trữ bền vững.
 
@@ -188,9 +190,22 @@ source .venv/bin/activate
 pip install -e ".[dev]"
 ```
 
-### 2. Cấu hình biến môi trường
+### 2. Khởi động PostgreSQL và tạo schema
+```bash
+docker compose up -d postgres          # Postgres 16 (OrbStack / Docker Desktop)
+alembic upgrade head                   # tạo/cập nhật schema (0001_initial → 0002_lineage)
+
+# Đã dùng bản SQLite cũ? Chuyển dữ liệu sang Postgres (chạy lại nhiều lần vẫn an toàn):
+python scripts/migrate_sqlite_to_postgres.py --dry-run
+python scripts/migrate_sqlite_to_postgres.py
+python scripts/migrate_sqlite_to_postgres.py --reingest   # nạp lại tài liệu cũ để có lineage đầy đủ (hỏi trước khi ghi Qdrant)
+```
+
+### 3. Cấu hình biến môi trường
 Tạo file `.env` tại thư mục gốc (nếu dùng Gemini hoặc OpenAI API):
 ```env
+DATABASE_URL="postgresql://rag:rag@localhost:5432/rag"
+OPENLINEAGE_URL=""                 # vd. http://localhost:5000 để gửi lineage sang Marquez
 APP_NAME="Document Q&A Assistant"
 LLM_PROVIDER="gemini"             # hoặc "openai", "mock"
 GEMINI_API_KEY="your-gemini-api-key"
@@ -200,7 +215,7 @@ GRPC_PORT=50051
 UPLOAD_DIR="data/uploads"          # Thư mục lưu trữ tài liệu gốc
 ```
 
-### 3. Đánh giá retrieval trên tài liệu thật
+### 4. Đánh giá retrieval trên tài liệu thật
 ```bash
 # A. Sinh bộ câu hỏi từ data/uploads -> data/eval/synthetic_qa.json (cần GEMINI_API_KEY)
 python scripts/build_synthetic_qa.py            # --resume để sinh bù trang bị lỗi rate limit
@@ -212,14 +227,14 @@ python scripts/compare_models.py --configs '[{"name":"x","embedding":"...","rera
 ```
 Bộ câu hỏi, báo cáo và cache trang (`data/eval/`) chứa trích đoạn tài liệu nên không được commit. Gemini free tier giới hạn 15 request/phút; script tự giới hạn ở `--rpm 14`.
 
-### 4. Khởi chạy FastAPI Backend
+### 5. Khởi chạy FastAPI Backend
 ```bash
 .venv/bin/uvicorn src.api.main:app --host 0.0.0.0 --port 8000 --reload
 ```
 - API Docs Swagger: [http://localhost:8000/docs](http://localhost:8000/docs)
 - Health Check: `GET http://localhost:8000/api/v1/health`
 
-### 5. Khởi chạy React SPA Frontend (Khuyến nghị / Primary UI)
+### 6. Khởi chạy React SPA Frontend (Khuyến nghị / Primary UI)
 Mở một terminal mới và chạy:
 ```bash
 cd frontend
@@ -239,9 +254,9 @@ npm run dev
   npm run test -- --run
   ```
 
-### 6. Sử dụng API RESTful
+### 7. Sử dụng API RESTful
 
-#### 6.1. Upload tài liệu (Lưu file & Khử trùng lặp)
+#### 7.1. Upload tài liệu (Lưu file & Khử trùng lặp)
 Endpoint `/api/v1/upload` tiếp nhận 1 tệp mỗi lượt yêu cầu (`multipart/form-data`). File được lưu vào `data/uploads/`. Nếu tên file đã tồn tại, API trả về `status: "already_exists"` và bỏ qua việc tạo vector mới.
 
 ```bash
@@ -277,7 +292,7 @@ Phản hồi mẫu:
 ```
 *(Nếu tệp đã tồn tại: `"status": "already_exists"`, `"chunks_indexed": 0`)*
 
-#### 6.2. Danh sách tài liệu đã lưu trữ
+#### 7.2. Danh sách tài liệu đã lưu trữ
 Lấy danh sách tất cả các tài liệu hiện đang được lưu trữ trong hệ thống:
 ```bash
 curl -X GET "http://localhost:8000/api/v1/files"
@@ -295,16 +310,16 @@ Phản hồi mẫu:
 }
 ```
 
-#### 6.3. Xem tài liệu an toàn trong trình duyệt (Inline Viewing & Jump to Page)
+#### 7.3. Xem tài liệu an toàn trong trình duyệt (Inline Viewing & Jump to Page)
 Mở trực tiếp tài liệu trong trình duyệt, kèm hỗ trợ nhảy đến số trang mong muốn thông qua URL hash:
 ```
 http://localhost:8000/api/v1/files/may_bom_cong_nghiep.pdf#page=3
 ```
 Endpoint bảo vệ an toàn tuyệt đối chống tấn công Path Traversal: các yêu cầu chứa đường dẫn bất thường (ví dụ: `../etc/passwd`) sẽ bị từ chối với mã lỗi `400 Bad Request`.
 
-#### 6.3b. Khử trùng lặp theo nội dung, phiên bản tài liệu & chỉ số chất lượng nạp
+#### 7.3b. Khử trùng lặp theo nội dung, phiên bản tài liệu & chỉ số chất lượng nạp
 
-Mỗi file upload được băm **SHA-256** và đăng ký vào registry SQLite (`data/document_registry.db`, cấu hình `DOCUMENT_REGISTRY_PATH`):
+Mỗi file upload được băm **SHA-256** và đăng ký vào registry PostgreSQL (bảng `document_versions`):
 
 | Tình huống | Kết quả |
 |---|---|
@@ -320,7 +335,42 @@ curl http://localhost:8000/api/v1/documents/may_bom.pdf/versions   # lịch sử
 curl http://localhost:8000/api/v1/ingestion/metrics                # tổng hợp sức khỏe nạp dữ liệu
 ```
 
-#### 6.4. Đặt câu hỏi Q&A (Kích hoạt Agentic RAG & Ngữ cảnh Đa lượt)
+**Cập nhật an toàn khi lỗi.** Mỗi phiên bản giữ một bản sao bất biến của file gốc tại `data/uploads/.versions/<sha256>.<ext>`. Chunk của phiên bản mới được index song song với phiên bản đang chạy; chỉ sau khi phiên bản mới commit vào Postgres thì chunk cũ mới bị xoá và file phục vụ mới được thay. Nếu bất kỳ bước nào lỗi, phiên bản đang chạy giữ nguyên (chunk, file, trạng thái `active`). Hai lần upload cùng tên chạy đồng thời được tuần tự hoá bằng Postgres advisory lock.
+
+**Tự sửa khi khởi động.** Khi API khởi động, các ingestion run còn kẹt ở `running` (do process bị dừng giữa chừng) được đánh dấu `failed`, và chunk không thuộc phiên bản `active` nào bị xoá khỏi index. Bước này giả định API chạy **một worker**; chạy nhiều worker cùng lúc có thể đánh dấu nhầm run đang chạy của worker khác.
+
+#### 7.3c. Data Lineage: truy vết câu trả lời về tận nguồn
+
+```
+Câu trả lời (message_id)
+  └─ answer_retrievals: chunk đã dùng (thứ hạng, điểm, có được trích dẫn)
+       └─ chunks: nội dung chunk (Postgres là bản ghi gốc, Qdrant chỉ là chỉ mục)
+            └─ document_versions: phiên bản, SHA-256, chỉ số chất lượng, thời điểm nạp
+                 └─ ingestion_runs: lần nạp (running/succeeded/failed/skipped, lỗi)
+                      └─ sources: file gốc bất biến (.versions/<sha256>), tên file upload
+```
+
+`POST /api/v1/query` trả thêm `message_id`. Truy vết xuôi và ngược:
+
+```bash
+# Câu trả lời này dựa trên chunk nào, phiên bản nào, file gốc nào?
+curl http://localhost:8000/api/v1/messages/<message_id>/lineage
+
+# Phiên bản 1 của tài liệu bị phát hiện sai: những câu trả lời nào đã dùng nó?
+curl "http://localhost:8000/api/v1/documents/may_bom.pdf/versions/1/usages?limit=20&offset=0"
+```
+
+Lineage vẫn đọc được sau khi tài liệu được cập nhật hoặc bị xoá (chunk và file `.versions/` được giữ lại). Tin nhắn tạo trước khi có lineage trả `lineage_available: false`.
+
+**OpenLineage + Marquez.** Mỗi lần nạp phát sự kiện `START` → `COMPLETE`/`FAIL` cho job `ingest_document` (input: file nguồn `file://…/.versions/<sha256>`, output: collection `qdrant://…`, kèm facet `outputStatistics.rowCount` và facet tuỳ biến `ragIngestionQuality`). Gửi ở luồng nền, lỗi chỉ ghi log, không bao giờ làm hỏng việc nạp.
+
+```bash
+docker compose --profile lineage up -d postgres marquez marquez-web
+export OPENLINEAGE_URL=http://localhost:5000      # trong compose: http://marquez:5000
+# Upload tài liệu, rồi mở http://localhost:3000 → namespace "agentic-rag" → job "ingest_document"
+```
+
+#### 7.4. Đặt câu hỏi Q&A (Kích hoạt Agentic RAG & Ngữ cảnh Đa lượt)
 Gửi câu hỏi tới hệ thống để thực thi quy trình Agentic RAG (Contextualizer -> Query Expansion -> Corrective Retrieval -> Reflection -> Grounding):
 - Truyền `session_id` để duy trì mạch hội thoại đa lượt (multi-turn context). Nếu `session_id` là `null` hoặc không truyền, hệ thống sẽ tự động tạo một phiên trò chuyện mới và trả về `session_id` trong phản hồi.
 - Khi có ngữ cảnh trước đó, hệ thống tự động viết lại câu hỏi kế tiếp mơ hồ thành câu hỏi độc lập (`standalone_question`) để truy vấn tài liệu chính xác nhất.
@@ -379,9 +429,9 @@ curl -X POST "http://localhost:8000/api/v1/query" \
 
 *(Hệ thống sẽ tự động ngữ cảnh hóa câu hỏi thành: "Cách khắc phục tình trạng cánh bơm bị mòn của máy bơm như thế nào?" và truy xuất trả lời chính xác dựa trên tài liệu).*
 
-#### 6.5. Quản lý phiên hội thoại (Conversational Session API)
+#### 7.5. Quản lý phiên hội thoại (Conversational Session API)
 
-##### 6.5.1. Lấy danh sách tất cả các phiên hội thoại
+##### 7.5.1. Lấy danh sách tất cả các phiên hội thoại
 Lấy danh sách các phiên trò chuyện, sắp xếp theo thời gian cập nhật mới nhất (`updated_at` giảm dần).
 Hỗ trợ tham số truy vấn tùy chọn `limit` (mặc định 50, từ 1 đến 200).
 
@@ -403,7 +453,7 @@ Phản hồi mẫu:
 }
 ```
 
-##### 6.5.2. Lấy chi tiết phiên hội thoại & lịch sử tin nhắn
+##### 7.5.2. Lấy chi tiết phiên hội thoại & lịch sử tin nhắn
 Truy xuất thông tin chi tiết một phiên cùng toàn bộ lịch sử tin nhắn đã gửi giữa người dùng và trợ lý:
 
 ```bash
@@ -444,7 +494,7 @@ Phản hồi mẫu:
 }
 ```
 
-##### 6.5.3. Xóa phiên hội thoại
+##### 7.5.3. Xóa phiên hội thoại
 Xóa hoàn toàn phiên hội thoại và tự động xóa toàn bộ tin nhắn liên quan trong cơ sở dữ liệu (`ON DELETE CASCADE`):
 
 ```bash

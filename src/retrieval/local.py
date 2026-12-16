@@ -39,6 +39,14 @@ class LocalRetriever(BaseRetriever):
             return self.vector_store.delete_by_doc_name(doc_name)
         return 0
 
+    def delete_by_doc_version(self, doc_name: str, version: int) -> int:
+        """Delete the chunks of one version of doc_name from Qdrant."""
+        return self.vector_store.delete_by_doc_version(doc_name, version)
+
+    def get_indexed_versions(self) -> set:
+        """Distinct (doc_name, doc_version) pairs stored in Qdrant."""
+        return self.vector_store.get_indexed_versions()
+
     def get_indexed_doc_names(self) -> set:
         """Return distinct document names currently indexed in Qdrant."""
         if hasattr(self.vector_store, "get_indexed_doc_names"):

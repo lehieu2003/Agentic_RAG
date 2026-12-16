@@ -22,6 +22,8 @@ RUN pip install --no-cache-dir torch --index-url https://download.pytorch.org/wh
 
 COPY pyproject.toml README.md ./
 COPY src ./src
+COPY alembic ./alembic
+COPY alembic.ini ./
 RUN pip install --no-cache-dir .
 
 # Application data: uploads, Qdrant storage, session DB, HF model cache.

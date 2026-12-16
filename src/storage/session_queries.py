@@ -3,6 +3,17 @@
 from typing import Any, Dict, List, Optional
 import uuid
 
+from src.storage.db import iso_z
+
+
+def _session_row(row: Dict[str, Any]) -> Dict[str, Any]:
+    return {
+        "id": str(row["id"]),
+        "title": str(row["title"]),
+        "created_at": iso_z(row["created_at"]),
+        "updated_at": iso_z(row["updated_at"]),
+    }
+
 
 class SessionQueriesMixin:
     """Create, read, and delete chat session rows."""
@@ -26,105 +37,53 @@ class SessionQueriesMixin:
             conn.execute(
                 """
                 INSERT INTO sessions (id, title, created_at, updated_at)
-                VALUES (?, ?, (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')), (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')))
-                ON CONFLICT(id) DO UPDATE SET
+                VALUES (%s, %s, clock_timestamp(), clock_timestamp())
+                ON CONFLICT (id) DO UPDATE SET
                     title = excluded.title,
-                    updated_at = (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'));
+                    updated_at = clock_timestamp()
                 """,
                 (sid, session_title),
             )
         return sid
 
     def get_session(self, session_id: str) -> Optional[Dict[str, Any]]:
-        """Retrieve a session's metadata by ID.
-
-        Args:
-            session_id: The session ID.
-
-        Returns:
-            Dictionary containing session metadata, or None if not found.
-        """
+        """Retrieve a session's metadata by ID, or None if not found."""
         with self._get_connection() as conn:
             row = conn.execute(
-                "SELECT id, title, created_at, updated_at FROM sessions WHERE id = ?;",
+                "SELECT id, title, created_at, updated_at FROM sessions WHERE id = %s",
                 (session_id,),
             ).fetchone()
-            if row is None:
-                return None
-            return {
-                "id": str(row["id"]),
-                "title": str(row["title"]),
-                "created_at": str(row["created_at"]),
-                "updated_at": str(row["updated_at"]),
-            }
+        return _session_row(row) if row else None
 
     def list_sessions(self, limit: int = 50) -> List[Dict[str, Any]]:
-        """List recent chat sessions ordered by updated_at DESC.
-
-        Args:
-            limit: Maximum number of sessions to return.
-
-        Returns:
-            List of session metadata dictionaries.
-        """
+        """List recent chat sessions ordered by updated_at DESC."""
         with self._get_connection() as conn:
             rows = conn.execute(
                 """
                 SELECT id, title, created_at, updated_at
                 FROM sessions
-                ORDER BY updated_at DESC, rowid DESC
-                LIMIT ?;
+                ORDER BY updated_at DESC, seq DESC
+                LIMIT %s
                 """,
                 (limit,),
             ).fetchall()
-            return [
-                {
-                    "id": str(row["id"]),
-                    "title": str(row["title"]),
-                    "created_at": str(row["created_at"]),
-                    "updated_at": str(row["updated_at"]),
-                }
-                for row in rows
-            ]
+        return [_session_row(r) for r in rows]
 
     def delete_session(self, session_id: str) -> bool:
-        """Delete a session and all its cascading messages.
-
-        Args:
-            session_id: The session ID to delete.
-
-        Returns:
-            True if session was found and deleted, False otherwise.
-        """
+        """Delete a session and its messages; True if it existed."""
         with self._get_connection() as conn:
-            cursor = conn.execute("DELETE FROM sessions WHERE id = ?;", (session_id,))
-            return cursor.rowcount > 0
+            cur = conn.execute("DELETE FROM sessions WHERE id = %s", (session_id,))
+            return cur.rowcount > 0
 
     def delete_all_sessions(self) -> int:
-        """Delete all sessions and their cascading messages.
-
-        Returns:
-            Number of deleted sessions.
-        """
+        """Delete all sessions and their messages; returns the number deleted."""
         with self._get_connection() as conn:
-            cursor = conn.execute("DELETE FROM sessions;")
-            return cursor.rowcount
+            return conn.execute("DELETE FROM sessions").rowcount
 
     def delete_sessions(self, session_ids: List[str]) -> int:
-        """Delete multiple sessions by IDs and their cascading messages.
-
-        Args:
-            session_ids: List of session IDs to delete.
-
-        Returns:
-            Number of deleted sessions.
-        """
+        """Delete the given sessions and their messages; returns the number deleted."""
         if not session_ids:
             return 0
         with self._get_connection() as conn:
-            placeholders = ",".join(["?"] * len(session_ids))
-            cursor = conn.execute(
-                f"DELETE FROM sessions WHERE id IN ({placeholders});",
-                tuple(session_ids),
-            )
-            return cursor.rowcount
+            cur = conn.execute("DELETE FROM sessions WHERE id = ANY(%s)", (list(session_ids),))
+            return cur.rowcount

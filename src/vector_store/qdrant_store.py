@@ -11,6 +11,18 @@ from src.models import DocumentChunk, RetrievalResult
 logger = logging.getLogger(__name__)
 
 
+def point_id_for(chunk: DocumentChunk) -> str:
+    """Qdrant point id; versioned chunks get one point per version.
+
+    ``chunk_id`` repeats across versions of a document when a chunk did not
+    change, so the version is part of the id: otherwise indexing v2 would
+    overwrite v1's point and rolling back a failed update would delete it.
+    """
+    version = (chunk.metadata or {}).get("doc_version")
+    key = chunk.chunk_id if version is None else f"{chunk.chunk_id}:v{int(version)}"
+    return str(uuid.uuid5(uuid.NAMESPACE_DNS, key))
+
+
 class QdrantVectorStore:
     """Vector database wrapper using Qdrant supporting both local embedded and cloud modes."""
 
@@ -138,6 +150,22 @@ class QdrantVectorStore:
             logger.warning("Failed to list indexed documents from Qdrant: %s", e)
             return doc_names
 
+    def get_indexed_versions(self) -> set:
+        """Distinct (doc_name, doc_version) pairs; doc_version None marks legacy chunks."""
+        self._ensure_collection()
+        pairs: set = set()
+        offset = None
+        while True:
+            points, offset = self.client.scroll(
+                collection_name=self.collection_name, limit=1000, offset=offset,
+                with_payload=["doc_name", "metadata.doc_version"],
+            )
+            for p in points:
+                payload = p.payload or {}
+                pairs.add((payload.get("doc_name"), (payload.get("metadata") or {}).get("doc_version")))
+            if offset is None:
+                return pairs
+
     def delete_by_doc_name(self, doc_name: str) -> int:
         """Delete all vectors and payload matching doc_name (in both NFC and NFD forms)."""
         self._ensure_collection()
@@ -164,6 +192,34 @@ class QdrantVectorStore:
             logger.warning("Failed to delete vectors for document '%s': %s", doc_name, e)
             return 0
 
+    def delete_by_doc_version(self, doc_name: str, version: Optional[int]) -> int:
+        """Delete only the vectors of one version of doc_name (NFC or NFD name).
+
+        ``version=None`` targets legacy chunks indexed without a ``doc_version``.
+        """
+        self._ensure_collection()
+        from qdrant_client.http import models
+        import unicodedata
+        values = list({doc_name, unicodedata.normalize("NFC", doc_name), unicodedata.normalize("NFD", doc_name)})
+        try:
+            self.client.delete(
+                collection_name=self.collection_name,
+                points_selector=models.Filter(
+                    must=[
+                        models.FieldCondition(key="doc_name", match=models.MatchAny(any=values)),
+                        models.IsEmptyCondition(is_empty=models.PayloadField(key="metadata.doc_version"))
+                        if version is None
+                        else models.FieldCondition(
+                            key="metadata.doc_version", match=models.MatchValue(value=int(version))
+                        ),
+                    ]
+                ),
+            )
+            return 1
+        except Exception as e:
+            logger.warning("Failed to delete vectors for '%s' v%s: %s", doc_name, version, e)
+            return 0
+
     def upsert_chunks_with_vectors(
         self,
         chunks: List[DocumentChunk],
@@ -177,7 +233,7 @@ class QdrantVectorStore:
 
         points: List[PointStruct] = []
         for chunk, vector in zip(chunks, vectors):
-            point_uuid = str(uuid.uuid5(uuid.NAMESPACE_DNS, chunk.chunk_id))
+            point_uuid = point_id_for(chunk)
             norm_doc_name = unicodedata.normalize("NFC", chunk.doc_name)
             payload = {
                 "chunk_id": chunk.chunk_id,

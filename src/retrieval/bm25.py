@@ -71,18 +71,22 @@ class BM25Retriever(BaseRetriever):
     def index_chunks(self, chunks: List[DocumentChunk]) -> int:
         """Index a batch of document chunks into the BM25 model.
 
-        Updates existing chunks with matching chunk_ids or appends new chunks,
-        then rebuilds the tokenized corpus index.
+        Updates existing chunks with the same identity (chunk_id + doc_version,
+        as for Qdrant point ids) or appends new chunks, then rebuilds the
+        tokenized corpus index.
         """
         if not chunks:
             return 0
 
-        existing_ids = {c.chunk_id: idx for idx, c in enumerate(self.chunks)}
+        def key(c: DocumentChunk):
+            return (c.chunk_id, (c.metadata or {}).get("doc_version"))
+
+        existing_ids = {key(c): idx for idx, c in enumerate(self.chunks)}
         for chunk in chunks:
-            if chunk.chunk_id in existing_ids:
-                self.chunks[existing_ids[chunk.chunk_id]] = chunk
+            if key(chunk) in existing_ids:
+                self.chunks[existing_ids[key(chunk)]] = chunk
             else:
-                existing_ids[chunk.chunk_id] = len(self.chunks)
+                existing_ids[key(chunk)] = len(self.chunks)
                 self.chunks.append(chunk)
 
         tokenized_corpus = [self.tokenize(c.text, expand_accents=True) for c in self.chunks]
@@ -105,6 +109,24 @@ class BM25Retriever(BaseRetriever):
         else:
             self.bm25 = None
         return deleted_count
+
+    def delete_by_doc_version(self, doc_name: str, version: int) -> int:
+        """Delete the chunks of one version of doc_name and rebuild the BM25 index."""
+        import unicodedata
+        nfc_target = unicodedata.normalize("NFC", doc_name)
+        before = len(self.chunks)
+        self.chunks = [
+            c for c in self.chunks
+            if not (
+                unicodedata.normalize("NFC", c.doc_name) == nfc_target
+                and (c.metadata or {}).get("doc_version") == version
+            )
+        ]
+        if self.chunks:
+            self.bm25 = SafeBM25Okapi([self.tokenize(c.text, expand_accents=True) for c in self.chunks])
+        else:
+            self.bm25 = None
+        return before - len(self.chunks)
 
     def clear(self) -> None:
         """Clear all indexed chunks."""

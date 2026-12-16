@@ -27,7 +27,11 @@ dependencies = [
     "openai>=1.20.0",
     "python-docx>=1.1.0",
     "langgraph>=0.2.0",
-    "rank-bm25>=0.2.2"
+    "rank-bm25>=0.2.2",
+    "psycopg[binary]>=3.2",
+    "psycopg-pool>=3.2",
+    "alembic>=1.13",
+    "openlineage-python>=1.20"
 ]
 
 [project.optional-dependencies]
