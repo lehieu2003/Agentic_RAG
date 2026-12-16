@@ -73,6 +73,7 @@ class IngestionService:
         retriever: Optional[BaseRetriever] = None,
         ocr_engine: Any = None,
         embedding_model: Any = None,
+        registry: Optional[DocumentRegistry] = None,
     ) -> None:
         """Wire the collaborators resolved from ``app.state``.
 
@@ -83,14 +84,16 @@ class IngestionService:
         self._retriever = retriever
         self._ocr_engine = ocr_engine
         self._embedding_model = embedding_model
+        self._registry_obj = registry
 
     # ------------------------------------------------------------------ #
     # Internal helpers
     # ------------------------------------------------------------------ #
-    @staticmethod
-    def _registry() -> DocumentRegistry:
-        """Version registry; resolved per call so settings overrides apply."""
-        return DocumentRegistry(settings.document_registry_path)
+    def _registry(self) -> DocumentRegistry:
+        """Version registry backed by the shared PostgreSQL pool."""
+        if self._registry_obj is None:
+            raise RetrievalError("Document registry not initialized.")
+        return self._registry_obj
 
     @staticmethod
     def _get_upload_dir() -> Path:

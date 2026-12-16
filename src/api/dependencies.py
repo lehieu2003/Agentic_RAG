@@ -14,6 +14,7 @@ from src.application.ingestion_service import IngestionService
 from src.application.session_service import SessionService
 from src.config import settings
 from src.rag.agent import AgenticRAG
+from src.storage.document_registry import DocumentRegistry
 from src.storage.session_store import SessionStore
 
 
@@ -88,6 +89,7 @@ def get_ingestion_service(request: Request) -> IngestionService:
         retriever=getattr(request.app.state, "retriever", None),
         ocr_engine=getattr(request.app.state, "ocr_engine", None),
         embedding_model=getattr(request.app.state, "embedding_model", None),
+        registry=DocumentRegistry(request.app.state.db_pool),
     )
 
 
