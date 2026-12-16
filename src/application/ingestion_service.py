@@ -146,6 +146,26 @@ class IngestionService:
             return self._already_exists_response(stored)
         return self._process_stored_file(stored)
 
+    def ingest_existing_file(self, path: Path) -> UploadResponse:
+        """Ingest a file already in the upload directory as a new version.
+
+        For re-ingesting a corpus indexed before versioning existed: skips the
+        upload deduplication (the legacy chunks would count as a duplicate),
+        archives the bytes and runs the normal failure-safe version switch,
+        which removes the legacy unversioned chunks only after the commit.
+        """
+        doc_name = unicodedata.normalize("NFC", path.name)
+        ext = path.suffix.lower()
+        if ext not in SUPPORTED_EXTENSIONS:
+            raise UnsupportedFileTypeError(f"Unsupported file format: {ext}")
+        if self._retriever is None:
+            raise RetrievalError("Retriever service not initialized.")
+        digest = _sha256_file(path)
+        archive_path = self._file_archive().store(path, digest, ext)
+        return self._process_stored_file(
+            StoredUpload(doc_name, archive_path, digest, original_filename=path.name)
+        )
+
     def start_ingestion_job(
         self,
         filename: Optional[str],
