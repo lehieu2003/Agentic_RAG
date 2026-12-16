@@ -26,6 +26,7 @@ from src.retrieval.local import LocalRetriever
 from src.retrieval.reranker import CrossEncoderReranker
 from src.lineage.openlineage_emitter import build_emitter
 from src.application.ingestion_service import IngestionService
+from src.application.bootstrap import build_embedding_model, build_vector_store
 from src.application.index_listener import IndexChangeListener
 from src.storage.db import create_pool
 from src.storage.document_registry import DocumentRegistry
@@ -170,23 +171,12 @@ async def lifespan(app: FastAPI):
     app.state.ocr_engine = OcrEngine()
 
     # 2. Vector Store & Embedding Model
-    app.state.embedding_model = EmbeddingModel(
-        settings.embedding_model,
-        device=settings.embedding_device or None,
-        max_seq_length=settings.embedding_max_seq_length,
-        batch_size=settings.embedding_batch_size,
-    )
+    app.state.embedding_model = build_embedding_model(settings)
     chunk_token_limit = get_chunk_token_limit(
         app.state.embedding_model.max_seq_length,
         settings.chunk_size_tokens,
     )
-    app.state.vector_store = QdrantVectorStore(
-        storage_path=settings.qdrant_path,
-        collection_name=settings.qdrant_collection,
-        vector_size=app.state.embedding_model.dimension,
-        url=settings.qdrant_url if settings.qdrant_url else None,
-        api_key=settings.qdrant_api_key if settings.qdrant_api_key else None
-    )
+    app.state.vector_store = build_vector_store(settings, app.state.embedding_model.dimension)
 
     # 3. Dense & Sparse Hybrid Retriever initialization
     if settings.retrieval_mode == "grpc":
