@@ -5,7 +5,9 @@ parses requests. All business-rule failures raise
 ``src.domain.exceptions``; HTTP mapping happens at the API edge.
 """
 
+from dataclasses import dataclass
 from datetime import datetime, timezone
+import hashlib
 import logging
 import os
 from pathlib import Path
@@ -25,13 +27,42 @@ from src.domain.exceptions import (
 )
 from src.ingestion.chunker import chunk_document
 from src.ingestion.document_extractor import extract_pages_from_document
+from src.ingestion.quality import compute_quality
 from src.ingestion.tokenization import get_chunk_token_limit
-from src.models import FileSummary, IngestionJobResponse, IngestionJobStatus, UploadResponse
+from src.models import (
+    DocumentVersion,
+    FileSummary,
+    IngestionJobResponse,
+    IngestionJobStatus,
+    RegistrySummary,
+    UploadResponse,
+)
 from src.retrieval.base import BaseRetriever
+from src.storage.document_registry import DocumentRegistry
 
 logger = logging.getLogger(__name__)
 
 SUPPORTED_EXTENSIONS = {".pdf", ".docx", ".txt", ".png", ".jpg", ".jpeg"}
+
+
+@dataclass
+class StoredUpload:
+    """Outcome of :meth:`IngestionService._store_upload`."""
+
+    filename: str
+    path: Path
+    sha256: str
+    duplicate: bool = False
+    duplicate_of: Optional[str] = None
+    is_update: bool = False
+
+
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1024 * 1024), b""):
+            h.update(block)
+    return h.hexdigest()
 
 
 class IngestionService:
@@ -56,6 +87,11 @@ class IngestionService:
     # ------------------------------------------------------------------ #
     # Internal helpers
     # ------------------------------------------------------------------ #
+    @staticmethod
+    def _registry() -> DocumentRegistry:
+        """Version registry; resolved per call so settings overrides apply."""
+        return DocumentRegistry(settings.document_registry_path)
+
     @staticmethod
     def _get_upload_dir() -> Path:
         """Ensure and return the upload directory path from settings."""
@@ -88,10 +124,10 @@ class IngestionService:
         :class:`IndexingNotSupportedError`, or :class:`RetrievalError` on failure;
         a partially stored file is removed before the error propagates.
         """
-        safe_filename, target_path, duplicate = self._store_upload(filename, fileobj)
-        if duplicate:
-            return self._already_exists_response(safe_filename)
-        return self._process_stored_file(safe_filename, target_path, filename)
+        stored = self._store_upload(filename, fileobj)
+        if stored.duplicate:
+            return self._already_exists_response(stored)
+        return self._process_stored_file(stored.filename, stored.path, filename, is_update=stored.is_update)
 
     def start_ingestion_job(
         self,
@@ -105,13 +141,13 @@ class IngestionService:
         write) so the HTTP response returns fast; extraction, OCR, chunking,
         and indexing happen in :meth:`run_ingestion_job`.
         """
-        safe_filename, _target_path, duplicate = self._store_upload(filename, fileobj)
-        job = job_store.create(safe_filename, job_id=uuid.uuid4().hex)
-        if duplicate:
+        stored = self._store_upload(filename, fileobj)
+        job = job_store.create(stored.filename, job_id=uuid.uuid4().hex)
+        if stored.duplicate:
             job_store.mark_finished(
                 job.job_id,
                 IngestionJobStatus.ALREADY_EXISTS,
-                result=self._already_exists_response(safe_filename),
+                result=self._already_exists_response(stored),
             )
             return job_store.get(job.job_id)
         return job
@@ -133,7 +169,9 @@ class IngestionService:
             return
 
         try:
-            result = self._process_stored_file(job.filename, target_path, job.filename)
+            result = self._process_stored_file(
+                job.filename, target_path, job.filename, is_update=self._is_update(job.filename)
+            )
             job_store.mark_finished(job_id, IngestionJobStatus.SUCCESS, result=result)
         except Exception as e:
             logger.warning("Background ingestion of '%s' failed: %s", job.filename, e)
@@ -144,22 +182,43 @@ class IngestionService:
     # Internal helpers
     # ------------------------------------------------------------------ #
     @staticmethod
-    def _already_exists_response(safe_filename: str) -> UploadResponse:
+    def _already_exists_response(stored: "StoredUpload") -> UploadResponse:
+        if stored.duplicate_of and stored.duplicate_of != stored.filename:
+            message = (
+                f"Nội dung của '{stored.filename}' trùng khớp (SHA-256) với tài liệu đã lập chỉ mục "
+                f"'{stored.duplicate_of}'. Bỏ qua nạp trùng lặp."
+            )
+        else:
+            message = f"Tài liệu '{stored.filename}' đã tồn tại trên hệ thống. Bỏ qua nạp trùng lặp."
         return UploadResponse(
-            filename=safe_filename,
+            filename=stored.filename,
             pages_extracted=0,
             pages_digital=0,
             pages_scanned_ocr=0,
             chunks_indexed=0,
             status="already_exists",
-            message=f"Tài liệu '{safe_filename}' đã tồn tại trên hệ thống. Bỏ qua nạp trùng lặp."
+            message=message,
+            sha256=stored.sha256,
+            duplicate_of=stored.duplicate_of or stored.filename,
         )
 
-    def _store_upload(self, filename: Optional[str], fileobj: BinaryIO):
-        """Validate, deduplicate, and durably store the raw upload.
+    def _is_update(self, safe_filename: str) -> bool:
+        """True when an earlier active version of this document is registered."""
+        return self._registry().latest_active(safe_filename) is not None
 
-        Returns ``(safe_filename, target_path, duplicate)``. Raises
-        :class:`UnsupportedFileTypeError` / :class:`RetrievalError` /
+    def _store_upload(self, filename: Optional[str], fileobj: BinaryIO) -> "StoredUpload":
+        """Validate, hash, deduplicate by content, and durably store the raw upload.
+
+        Decision table (``indexed`` = same filename is live in the vector store):
+
+        * indexed, same SHA-256        -> duplicate (nothing written)
+        * indexed, different SHA-256   -> update: old chunks are removed, file replaced,
+                                          the document becomes version N+1
+        * not indexed, hash already    -> duplicate of the other document (content dedup)
+          active under another name
+        * otherwise                    -> new document (version 1)
+
+        Raises :class:`UnsupportedFileTypeError` / :class:`RetrievalError` /
         :class:`UploadTooLargeError`.
         """
         raw_filename = Path(filename).name if filename else "uploaded_document"
@@ -176,16 +235,11 @@ class IngestionService:
         upload_dir = self._get_upload_dir()
         target_path = upload_dir / safe_filename
 
-        # Deduplication check: only skip if document actually exists in active vector store!
-        active_docs = self._retriever.get_indexed_doc_names()
-        active_docs_norm = {unicodedata.normalize("NFC", d) for d in active_docs}
-        if safe_filename in active_docs_norm and target_path.exists():
-            return safe_filename, target_path, True
-
-        # Atomic file write: save to temporary file first, then rename to target_path.
-        # The copy is bounded by MAX_UPLOAD_MB so a huge body cannot fill the disk.
+        # Stream to a temp file while hashing; bounded by MAX_UPLOAD_MB so a huge
+        # body cannot fill the disk. The final rename is atomic.
         max_bytes = int(settings.max_upload_mb * 1024 * 1024)
         tmp_target = target_path.with_suffix(f"{ext}.tmp_{uuid.uuid4().hex[:8]}")
+        hasher = hashlib.sha256()
         try:
             written = 0
             with open(tmp_target, "wb") as f:
@@ -198,16 +252,47 @@ class IngestionService:
                         raise UploadTooLargeError(
                             f"File '{filename}' exceeds the upload limit of {settings.max_upload_mb:g} MB."
                         )
+                    hasher.update(buffer)
                     f.write(buffer)
+            digest = hasher.hexdigest()
+
+            registry = self._registry()
+            active_docs = self._retriever.get_indexed_doc_names()
+            active_docs_norm = {unicodedata.normalize("NFC", d) for d in active_docs}
+            indexed = safe_filename in active_docs_norm and target_path.exists()
+
+            is_update = False
+            if indexed:
+                current = registry.latest_active(safe_filename)
+                # Documents ingested before the registry existed have no row: hash the file.
+                current_hash = current.sha256 if current else _sha256_file(target_path)
+                if current_hash == digest:
+                    tmp_target.unlink(missing_ok=True)
+                    return StoredUpload(safe_filename, target_path, digest, duplicate=True,
+                                        duplicate_of=safe_filename)
+                # Same name, new content: drop the stale chunks before replacing the file.
+                self._retriever.delete_by_doc_name(safe_filename)
+                is_update = True
+            else:
+                other = registry.find_active_by_hash(digest)
+                if other is not None and other.doc_name in active_docs_norm:
+                    tmp_target.unlink(missing_ok=True)
+                    return StoredUpload(safe_filename, target_path, digest, duplicate=True,
+                                        duplicate_of=other.doc_name)
+
             os.replace(tmp_target, target_path)
         except Exception:
             tmp_target.unlink(missing_ok=True)
             raise
 
-        return safe_filename, target_path, False
+        return StoredUpload(safe_filename, target_path, digest, is_update=is_update)
 
     def _process_stored_file(
-        self, safe_filename: str, target_path: Path, original_filename: Optional[str]
+        self,
+        safe_filename: str,
+        target_path: Path,
+        original_filename: Optional[str],
+        is_update: bool = False,
     ) -> UploadResponse:
         """Extract, chunk, and index a stored upload; clean up on failure."""
         try:
@@ -241,6 +326,12 @@ class IngestionService:
                 max_tokens=max_tokens,
                 overlap_tokens=settings.chunk_overlap_tokens,
             )
+            registry = self._registry()
+            digest = _sha256_file(target_path)
+            version = registry.next_version(safe_filename)
+            for chunk in chunks:
+                chunk.metadata["content_hash"] = digest
+                chunk.metadata["doc_version"] = version
             try:
                 indexed_count = self._retriever.index_chunks(chunks)
             except NotImplementedError as e:
@@ -251,13 +342,30 @@ class IngestionService:
             scanned_count = sum(1 for p in pages if p.get("is_scanned"))
             digital_count = len(pages) - scanned_count
 
+            quality = compute_quality(pages, chunks)
+            registry.add_version(
+                doc_name=safe_filename,
+                version=version,
+                sha256=digest,
+                size_bytes=target_path.stat().st_size,
+                pages=len(pages),
+                chunks=indexed_count,
+                quality=quality,
+            )
+            if quality.warnings:
+                logger.warning("Ingestion quality warnings for '%s': %s", safe_filename, quality.warnings)
+
             return UploadResponse(
                 filename=safe_filename,
                 pages_extracted=len(pages),
                 pages_digital=digital_count,
                 pages_scanned_ocr=scanned_count,
                 chunks_indexed=indexed_count,
-                status="success"
+                status="updated" if (is_update or version > 1) else "success",
+                message=f"Indexed version {version}." if version > 1 else None,
+                sha256=digest,
+                version=version,
+                quality=quality,
             )
         except Exception:
             # If extraction or indexing failed, remove the unindexed file so corrupt files aren't kept
@@ -320,6 +428,18 @@ class IngestionService:
             raise NotFoundError("File not found")
         return file_path
 
+    def document_history(self, filename: str) -> List[DocumentVersion]:
+        """Version history (hash, quality, lifecycle) of one document."""
+        safe_filename = unicodedata.normalize("NFC", Path(filename).name)
+        history = self._registry().history(safe_filename)
+        if not history:
+            raise NotFoundError("Document has no registered versions")
+        return history
+
+    def ingestion_metrics(self) -> RegistrySummary:
+        """Aggregate ingestion health across all active documents."""
+        return self._registry().summary()
+
     def delete_document(self, filename: str) -> Dict[str, Any]:
         """Delete a document everywhere: vectors, BM25, and the stored file."""
         raw_name = Path(filename).name
@@ -334,6 +454,7 @@ class IngestionService:
         file_existed = file_path is not None
         if file_path is not None:
             file_path.unlink(missing_ok=True)
+        self._registry().mark_deleted(safe_filename)
 
         return {
             "status": "success",

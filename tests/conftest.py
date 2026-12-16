@@ -41,3 +41,12 @@ os.environ["OPENAI_API_KEY"] = ""
 
 
 
+
+
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def _isolated_document_registry(tmp_path, monkeypatch):
+    """Give every test its own version registry so versions never leak between tests."""
+    monkeypatch.setattr(settings, "document_registry_path", str(tmp_path / "document_registry.db"))
