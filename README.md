@@ -6,6 +6,8 @@ Hệ thống Chatbot hỏi đáp tài liệu kỹ thuật chuyên nghiệp ứng
 
 ## 1. Kiến trúc hệ thống (Architecture)
 
+> Sơ đồ chi tiết (service Docker, luồng hỏi đáp LangGraph, luồng nạp tài liệu, worker, lineage, MCP): mở [docs/architecture.html](docs/architecture.html) bằng trình duyệt sau khi clone repo.
+
 Hệ thống tuân thủ kiến trúc Clean / Hexagonal Modular Monorepo kết hợp quy trình **Agentic RAG Loop**. Backend được phân tầng với nguyên tắc dependency chỉ chảy từ ngoài vào trong (API → Application → Domain):
 
 ```

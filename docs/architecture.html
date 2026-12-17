@@ -1,0 +1,434 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kiến trúc Agentic RAG</title>
+<meta name="claude:search" content="Sơ đồ kiến trúc hệ thống Agentic RAG: các service Docker, luồng hỏi đáp LangGraph, luồng nạp tài liệu, worker sync tăng dần, mô hình dữ liệu PostgreSQL với lineage và lớp MCP server cho Claude Code. Trang tài liệu kỹ thuật với sơ đồ SVG vẽ tay, bảng service và các bước xử lý.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;600;800&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#04140d);--ink:light-dark(#0b0b0b,#e8f3ee);--mute:light-dark(#4a4f4c,#a9bdb3);--em:#00a86b;--emink:light-dark(#00774c,#3fd69b);--pink:light-dark(#ffd6e0,#3a1f27);--panel:light-dark(#f3f6f4,#0b231a);--line:light-dark(#0b0b0b,#cfe3da);--soft:light-dark(#d9e2dd,#1d3a2e)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "Schibsted Grotesk",system-ui,sans-serif;overflow-x:clip}
+.band{padding-block:clamp(28px,4vw,56px);padding-left:max(5vw,16px,env(safe-area-inset-left,0px));padding-right:max(5vw,16px,env(safe-area-inset-right,0px))}
+.wrap{max-width:1240px;margin:0 auto}
+h1{font-size:clamp(34px,5vw,52px);line-height:1.05;font-weight:800;margin:0 0 14px}
+h2{font-size:clamp(26px,3.2vw,36px);line-height:1.1;font-weight:800;margin:0 0 10px}
+h3{font-size:18px;margin:18px 0 6px}
+p{max-width:70ch;margin:0 0 12px}
+.lead{font-size:18px;max-width:72ch}
+.mute{color:var(--mute)}
+nav.scroll{display:flex;gap:6px;overflow-x:auto;padding:10px max(5vw,16px);border-block:2px solid var(--line);background:var(--bg)}
+nav a{flex:none;color:var(--ink);text-decoration:none;padding:10px 12px;border-radius:4px;font-weight:600;font-size:15px}
+nav a:hover,nav a:focus-visible{background:var(--pink);outline:2px solid var(--em)}
+@media(min-width:900px){nav.scroll{position:sticky;top:0;z-index:5}}
+.hero{background:var(--em);color:#04140d}
+.hero .lead{color:#04140d}
+.figs{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:0;margin-top:22px;border-top:2px solid #04140d}
+.figs div{padding:12px 14px 4px 0}
+.figs b{display:block;font-size:clamp(28px,3.6vw,40px);line-height:1.05;font-weight:800}
+.figs span{font-size:14px}
+.diag{background:var(--bg)}
+.scroll{overflow-x:auto}
+figure{margin:0}
+figure svg{display:block;width:100%;min-width:880px;height:auto;color:var(--ink)}
+figcaption{margin-top:12px;color:var(--mute);font-size:15px;max-width:80ch}
+svg text{font-family:"Schibsted Grotesk",system-ui,sans-serif;fill:currentColor}
+.pink{background:var(--pink)}
+.panel{background:var(--panel)}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{text-align:left;padding:9px 10px;border-bottom:1px solid var(--soft);vertical-align:top}
+th{font-weight:800;border-bottom:2px solid var(--line)}
+code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.88em;background:var(--panel);padding:1px 5px;border-radius:3px;overflow-wrap:anywhere}
+.pink code{background:light-dark(#fff2f5,#24131a)}
+.cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:28px}
+ol.steps{list-style:none;padding:0;margin:14px 0 0;counter-reset:s;display:grid;gap:0}
+ol.steps li{counter-increment:s;display:grid;grid-template-columns:44px minmax(0,1fr);gap:12px;padding:12px 0;border-top:1px solid var(--soft)}
+ol.steps li::before{content:counter(s);font-weight:800;font-size:22px;line-height:1.1;color:var(--emink)}
+ol.steps b{display:block}
+.chain{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:16px 0}
+.chain span{background:var(--bg);border:2px solid var(--line);padding:6px 10px;border-radius:4px;font-weight:600;font-size:15px}
+.chain i{font-style:normal;font-weight:800;color:var(--emink)}
+.groups{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:18px;margin-top:10px}
+.groups div{border-top:4px solid var(--em);padding-top:8px}
+.groups ul{margin:6px 0 0;padding-left:18px}
+.tree{background:var(--panel);padding:16px;border-radius:4px;font:14px/1.6 ui-monospace,SFMono-Regular,Menlo,monospace;overflow-x:auto;white-space:pre}
+footer{border-top:2px solid var(--line);font-size:14px}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--soft)}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:7em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:6.5em;margin-inline-start:-7em;white-space:normal;font-weight:600}.stack td:empty{display:none}}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+
+<header class="band hero">
+<div class="wrap">
+<h1>Kiến trúc Agentic RAG</h1>
+<p class="lead">Một API FastAPI duy nhất giữ model và trả lời câu hỏi. Một worker riêng kéo tài liệu từ folder, S3 và web theo lịch. PostgreSQL vừa là kho metadata, vừa là hàng đợi job, vừa là kênh báo index thay đổi. Mọi câu trả lời truy ngược được về chunk, phiên bản tài liệu, lần nạp và lần sync đã tạo ra nó. Claude Code dùng được toàn bộ qua MCP server.</p>
+<div class="figs">
+<div><b>82.4%</b><span>Recall@5 (hybrid + rerank, 102 câu hỏi)</span></div>
+<div><b>0.688</b><span>MRR@5</span></div>
+<div><b>9 node</b><span>LangGraph agent</span></div>
+<div><b>10 bảng</b><span>PostgreSQL, 3 migration Alembic</span></div>
+<div><b>373</b><span>test tự động</span></div>
+</div>
+</div>
+</header>
+
+<nav class="scroll" aria-label="Các phần">
+<a href="#tong-quan">Tổng quan</a><a href="#services">Service Docker</a><a href="#hoi-dap">Luồng hỏi đáp</a><a href="#nap">Luồng nạp tài liệu</a><a href="#sync">Worker &amp; sync</a><a href="#du-lieu">Dữ liệu &amp; lineage</a><a href="#mcp">MCP server</a><a href="#code">Cấu trúc code</a>
+</nav>
+
+<section class="band diag" id="tong-quan">
+<div class="wrap">
+<h2>Ba cách vào, một API, ba kho lưu trữ</h2>
+<p>Người dùng vào qua giao diện React, client REST, hoặc Claude Code qua MCP. Tất cả đều đi vào cùng một API. Worker không nhận request: nó tự lấy việc từ hàng đợi trong Postgres.</p>
+<div class="scroll">
+<figure>
+<svg viewBox="0 0 1200 700" role="img" aria-label="Sơ đồ tổng thể: trình duyệt qua nginx, client REST và Claude Code qua MCP server đều gọi API FastAPI; worker lấy job từ Postgres, đọc S3, ghi Qdrant; API nghe NOTIFY từ Postgres; API gọi Gemini; API và worker gửi OpenLineage tới Marquez.">
+<defs>
+<marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker>
+<marker id="g" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#00a86b"/></marker>
+</defs>
+<g fill="none" stroke="currentColor" stroke-width="1.6">
+<!-- clients -->
+<rect x="40" y="20" width="220" height="58" rx="6"/>
+<rect x="470" y="20" width="220" height="58" rx="6"/>
+<rect x="900" y="20" width="240" height="58" rx="6"/>
+<!-- edge tier -->
+<rect x="40" y="150" width="220" height="58" rx="6"/>
+<rect x="900" y="150" width="240" height="58" rx="6" stroke="#00a86b" stroke-width="2.4"/>
+<!-- worker -->
+<rect x="20" y="270" width="250" height="210" rx="8" stroke-width="2.2"/>
+<rect x="34" y="312" width="222" height="44" rx="4"/>
+<rect x="34" y="364" width="222" height="44" rx="4"/>
+<rect x="34" y="416" width="222" height="50" rx="4"/>
+<!-- api -->
+<rect x="300" y="270" width="600" height="210" rx="8" stroke="#00a86b" stroke-width="2.8"/>
+<rect x="316" y="312" width="568" height="40" rx="4"/>
+<rect x="316" y="362" width="200" height="50" rx="4"/>
+<rect x="524" y="362" width="172" height="50" rx="4"/>
+<rect x="704" y="362" width="180" height="50" rx="4"/>
+<rect x="316" y="420" width="250" height="48" rx="4"/>
+<rect x="574" y="420" width="160" height="48" rx="4"/>
+<rect x="742" y="420" width="142" height="48" rx="4"/>
+<!-- external right -->
+<rect x="950" y="282" width="220" height="56" rx="6"/>
+<rect x="950" y="392" width="220" height="70" rx="6" stroke-dasharray="6 4"/>
+<!-- stores -->
+<rect x="20" y="560" width="220" height="66" rx="6"/>
+<rect x="300" y="560" width="270" height="66" rx="6"/>
+<rect x="630" y="560" width="250" height="66" rx="6"/>
+<rect x="940" y="560" width="230" height="66" rx="6"/>
+</g>
+<g fill="#00a86b" fill-opacity=".14" stroke="none">
+<rect x="300" y="270" width="600" height="210" rx="8"/>
+<rect x="900" y="150" width="240" height="58" rx="6"/>
+</g>
+
+<g font-size="14" text-anchor="middle">
+<text x="150" y="44" font-weight="800">Trình duyệt</text><text x="150" y="64" font-size="12">người dùng</text>
+<text x="580" y="44" font-weight="800">Client REST</text><text x="580" y="64" font-size="12">curl, script, X-API-Key</text>
+<text x="1020" y="44" font-weight="800">Claude Code</text><text x="1020" y="64" font-size="12">AI agent</text>
+<text x="150" y="174" font-weight="800">frontend · nginx :8080</text><text x="150" y="194" font-size="12">React SPA build sẵn</text>
+<text x="1020" y="174" font-weight="800">mcp :8765</text><text x="1020" y="194" font-size="12">chỉ 127.0.0.1 · 7 tool đọc</text>
+
+<text x="145" y="296" font-weight="800">worker</text>
+<text x="145" y="331" font-size="13" font-weight="600">Vòng lặp job</text><text x="145" y="348" font-size="12">SKIP LOCKED · heartbeat 30s</text>
+<text x="145" y="383" font-size="13" font-weight="600">Connector</text><text x="145" y="400" font-size="12">folder · S3 · web sitemap</text>
+<text x="145" y="437" font-size="13" font-weight="600">SyncRunner</text><text x="145" y="455" font-size="12">→ IngestionService</text>
+
+<text x="600" y="296" font-weight="800">api :8000 · FastAPI</text>
+<text x="600" y="337" font-size="12">Router /api/v1: query · search · upload · files · connectors · lineage · sessions · health (API key, rate limit)</text>
+<text x="416" y="382" font-size="13" font-weight="600">ChatService</text><text x="416" y="400" font-size="12">LangGraph agent 9 node</text>
+<text x="610" y="382" font-size="13" font-weight="600">SearchService</text><text x="610" y="400" font-size="12">không gọi LLM</text>
+<text x="794" y="382" font-size="13" font-weight="600">IngestionService</text><text x="794" y="400" font-size="12">upload, chạy nền</text>
+<text x="441" y="440" font-size="13" font-weight="600">Hybrid retriever</text><text x="441" y="458" font-size="12">Qdrant dense + BM25 RAM, RRF</text>
+<text x="654" y="440" font-size="13" font-weight="600">Reranker</text><text x="654" y="458" font-size="12">bge-reranker-v2-m3</text>
+<text x="813" y="440" font-size="13" font-weight="600">Embedding</text><text x="813" y="458" font-size="12">multilingual E5</text>
+
+<text x="1060" y="306" font-weight="800">Gemini API</text><text x="1060" y="326" font-size="12">LLM (ngoài Docker)</text>
+<text x="1060" y="416" font-weight="800">Marquez :5000 / :3000</text><text x="1060" y="436" font-size="12">tuỳ chọn · profile lineage</text><text x="1060" y="452" font-size="12">xem đồ thị OpenLineage</text>
+
+<text x="130" y="588" font-weight="800">s3 · SeaweedFS :8333</text><text x="130" y="608" font-size="12">bucket rag-docs (nguồn mẫu)</text>
+<text x="435" y="588" font-weight="800">PostgreSQL 16 :5432</text><text x="435" y="608" font-size="12">metadata · lineage · hàng đợi job</text>
+<text x="755" y="588" font-weight="800">Qdrant :6333</text><text x="755" y="608" font-size="12">vector chunk (dense)</text>
+<text x="1055" y="588" font-weight="800">Volume rag-data</text><text x="1055" y="608" font-size="12">file gốc + phiên bản cũ</text>
+</g>
+
+<g fill="none" stroke="currentColor" stroke-width="1.6" marker-end="url(#a)">
+<line x1="150" y1="78" x2="150" y2="148"/>
+<path d="M260 190 H330 V268"/>
+<line x1="580" y1="78" x2="580" y2="268"/>
+<line x1="1020" y1="78" x2="1020" y2="148"/>
+<path d="M960 208 V240 H860 V268"/>
+<line x1="900" y1="310" x2="948" y2="310"/>
+<line x1="145" y1="480" x2="145" y2="558"/>
+<path d="M270 470 L350 558"/>
+<line x1="400" y1="480" x2="400" y2="558"/>
+<line x1="760" y1="480" x2="760" y2="558"/>
+<path d="M880 480 L1000 558"/>
+<path d="M230 480 V665 H700 V628"/>
+</g>
+<g fill="none" stroke="#00a86b" stroke-width="2.2" stroke-dasharray="6 4" marker-end="url(#g)">
+<line x1="500" y1="558" x2="500" y2="482"/>
+</g>
+<g fill="none" stroke="currentColor" stroke-width="1.4" stroke-dasharray="5 4" marker-end="url(#a)">
+<line x1="900" y1="440" x2="948" y2="430"/>
+</g>
+
+<g font-size="12">
+<text x="158" y="118">HTTP</text>
+<text x="268" y="228">proxy /api/*</text>
+<text x="588" y="118">HTTP REST</text>
+<text x="588" y="134">X-API-Key</text>
+<text x="1028" y="112">MCP</text>
+<text x="1028" y="128">streamable HTTP</text>
+<text x="868" y="234" text-anchor="end">HTTP /search /query …</text>
+<text x="904" y="302">gọi LLM</text>
+<text x="904" y="476">OpenLineage</text>
+<text x="904" y="490">(api + worker)</text>
+<text x="153" y="526">list · GET</text>
+<text x="153" y="541">ETag</text>
+<text x="300" y="512" text-anchor="end">claim job</text>
+<text x="300" y="527" text-anchor="end">ghi version</text>
+<text x="392" y="526" text-anchor="end">session</text>
+<text x="392" y="541" text-anchor="end">lineage</text>
+<text x="508" y="512" fill="#00a86b" font-weight="600">NOTIFY</text>
+<text x="508" y="527" fill="#00a86b" font-weight="600">index_changed</text>
+<text x="768" y="526">tìm · upsert</text>
+<text x="950" y="512">file gốc</text>
+<text x="470" y="684" text-anchor="middle">worker upsert chunk vào Qdrant</text>
+</g>
+</svg>
+<figcaption>Khung xanh là API, nơi duy nhất nạp model và gọi LLM. Mũi tên xanh nét đứt là kênh <code>LISTEN/NOTIFY</code>: worker nạp xong tài liệu thì Postgres báo cho API nạp lại BM25 trong RAM. Ô nét đứt (Marquez) chỉ chạy khi bật profile <code>lineage</code>. Ngoài ra còn chế độ <code>RETRIEVAL_MODE=grpc</code>: tách retrieval sang server gRPC :50051, không có trong compose mặc định.</figcaption>
+</figure>
+</div>
+</div>
+</section>
+
+<section class="band panel" id="services">
+<div class="wrap">
+<h2>Mười service trong docker-compose</h2>
+<p>Lệnh <code>docker compose up -d</code> chạy 8 service. Hai service Marquez chỉ chạy khi thêm <code>--profile lineage</code>. Service <code>migrate</code> và <code>s3-init</code> chạy một lần rồi thoát.</p>
+<table class="stack">
+<thead><tr><th>Service</th><th>Image / lệnh</th><th>Cổng</th><th>Vai trò</th></tr></thead>
+<tbody id="svc"></tbody>
+</table>
+</div>
+</section>
+
+<section class="band" id="hoi-dap">
+<div class="wrap">
+<h2>Câu hỏi đi qua 9 node, có hai vòng tự sửa</h2>
+<p>Agent viết bằng LangGraph. Vòng thứ nhất: nếu grader thấy ngữ cảnh chưa đủ, agent viết lại truy vấn và tìm lại (tối đa <code>MAX_RETRIES=1</code> lần). Vòng thứ hai: nếu trích dẫn trong câu trả lời không khớp với chunk đã tìm, agent sinh lại câu trả lời. Hết lượt mà vẫn thiếu bằng chứng thì từ chối trả lời thay vì bịa.</p>
+<div class="scroll">
+<figure>
+<svg viewBox="0 0 1200 430" role="img" aria-label="Đồ thị LangGraph: contextualize, router, expand query, hybrid retrieve, rerank, grade relevance; nếu chưa đủ thì rewrite query rồi quay lại retrieve; nếu đủ thì generate, validate citations; trích dẫn hợp lệ thì trả lời, không thì sinh lại hoặc abstain.">
+<defs><marker id="b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker>
+<marker id="bg" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#00a86b"/></marker></defs>
+<g id="nodes"></g>
+<g fill="none" stroke="currentColor" stroke-width="1.6" marker-end="url(#b)">
+<line x1="170" y1="53" x2="208" y2="53"/>
+<line x1="360" y1="53" x2="398" y2="53"/>
+<line x1="550" y1="53" x2="588" y2="53"/>
+<line x1="740" y1="53" x2="778" y2="53"/>
+<line x1="930" y1="53" x2="968" y2="53"/>
+<line x1="285" y1="76" x2="285" y2="138"/>
+<line x1="1045" y1="76" x2="1045" y2="248"/>
+<line x1="970" y1="273" x2="932" y2="273"/>
+<line x1="780" y1="273" x2="742" y2="273"/>
+<line x1="855" y1="296" x2="855" y2="358"/>
+<path d="M1120 53 H1170 V381 H932"/>
+</g>
+<g fill="none" stroke="#00a86b" stroke-width="2.2" marker-end="url(#bg)">
+<path d="M1000 76 L932 140"/>
+<path d="M780 163 H665 V78"/>
+<path d="M855 250 C 880 215 1010 215 1030 248"/>
+</g>
+<g font-size="12">
+<text x="293" y="112">chitchat</text>
+<text x="1053" y="160">đủ ngữ cảnh</text>
+<text x="975" y="120" fill="#00a86b" font-weight="600">chưa đủ,</text>
+<text x="975" y="135" fill="#00a86b" font-weight="600">còn lượt</text>
+<text x="673" y="128" fill="#00a86b" font-weight="600">tìm lại</text>
+<text x="942" y="212" fill="#00a86b" font-weight="600" text-anchor="middle">trích dẫn sai, sinh lại</text>
+<text x="761" y="262" text-anchor="middle">hợp lệ</text>
+<text x="863" y="334">hết lượt</text>
+<text x="1160" y="372" text-anchor="end">chưa đủ, hết lượt</text>
+</g>
+</svg>
+<figcaption>Mỗi node được đo thời gian riêng, và các bước suy luận được trả về trong <code>reasoning_steps</code>. Câu trả lời cuối kèm trích dẫn tài liệu và số trang, mở được đúng trang trong trình duyệt.</figcaption>
+</figure>
+</div>
+<div class="cols" style="margin-top:22px">
+<div>
+<h3>Phần tìm kiếm (node 2 đến 4)</h3>
+<p>Câu hỏi được mở rộng thành vài biến thể (đa ngôn ngữ, chịu được lỗi OCR). Mỗi biến thể tìm song song ở hai nơi: Qdrant cho vector dense (E5 đa ngôn ngữ) và BM25 trong RAM cho từ khoá. Hai danh sách được gộp bằng Reciprocal Rank Fusion. Khoảng 20 đến 25 ứng viên đi vào cross-encoder <code>bge-reranker-v2-m3</code>, và giữ lại 5 chunk tốt nhất. Reranker dừng sớm khi đã đủ chunk có điểm cao.</p>
+</div>
+<div>
+<h3>Phần kiểm soát (node 5 đến 9)</h3>
+<p>Grader (LLM) chấm xem chunk có đủ để trả lời không, và ghi lại phần còn thiếu. Phần thiếu đó được dùng để viết lại truy vấn. Sau khi sinh câu trả lời, node 8 kiểm tra từng trích dẫn có trỏ đúng vào chunk đã tìm không. Node 9 trả câu từ chối cố định, không có trích dẫn. Mỗi lần trả lời đều ghi chunk đã dùng vào bảng <code>answer_retrievals</code> để tra lineage.</p>
+</div>
+</div>
+</div>
+</section>
+
+<section class="band pink" id="nap">
+<div class="wrap">
+<h2>Nạp tài liệu: mỗi lần nạp là một phiên bản, lỗi thì dọn sạch</h2>
+<p>Upload qua API chạy nền trong process API. Tài liệu từ connector được nạp trong worker. Cả hai đi qua cùng một <code>IngestionService</code>.</p>
+<ol class="steps" id="ingest"></ol>
+</div>
+</section>
+
+<section class="band" id="sync">
+<div class="wrap">
+<h2>Worker dùng Postgres làm hàng đợi, không cần message broker</h2>
+<div class="cols">
+<div>
+<h3>Mỗi vòng lặp của worker (5 giây một lần)</h3>
+<ol class="steps" id="tick"></ol>
+</div>
+<div>
+<h3>Sync tăng dần trong một connector</h3>
+<ol class="steps" id="incr"></ol>
+</div>
+</div>
+</div>
+</section>
+
+<section class="band panel" id="du-lieu">
+<div class="wrap">
+<h2>Mọi câu trả lời truy ngược được về nguồn</h2>
+<p>Mười bảng trong Postgres chia ba nhóm. Chuỗi khoá ngoại dưới đây là thứ tool <code>get_lineage</code> và endpoint lineage đi theo.</p>
+<div class="chain" id="chain"></div>
+<div class="groups" id="groups"></div>
+<p style="margin-top:18px">Cùng lúc, mỗi lần nạp phát sự kiện OpenLineage: job <code>ingest_document</code>, và job cha <code>sync_&lt;connector&gt;</code> khi nạp từ connector. Marquez hiện chúng thành đồ thị dataset và job. Trong Postgres, <code>ingestion_runs.sync_job_id</code> nối mỗi lần nạp về đúng lần sync.</p>
+</div>
+</section>
+
+<section class="band" id="mcp">
+<div class="wrap">
+<h2>MCP server: lớp mỏng, không nạp model</h2>
+<div class="cols">
+<div>
+<p>Service <code>mcp</code> chạy package <code>src/mcp_server</code> trên streamable HTTP tại <code>http://localhost:8765/mcp</code>. Mỗi tool chỉ là một lời gọi HTTP tới API, nên MCP dùng chung xác thực, rate limit và dữ liệu với giao diện web. Container khởi động trong vài giây vì không nạp model nào.</p>
+<p>Bảo vệ: chỉ publish trên loopback, Host lạ bị từ chối với mã 421 (chống DNS rebinding), token Bearer tuỳ chọn, không bao giờ trả config connector hay secret. Tool ghi duy nhất (<code>sync_connector</code>) chỉ có khi đặt <code>MCP_ENABLE_WRITE_TOOLS=true</code>.</p>
+</div>
+<table class="stack">
+<thead><tr><th>Tool</th><th>Gọi API</th></tr></thead>
+<tbody id="tools"></tbody>
+</table>
+</div>
+</div>
+</section>
+
+<section class="band panel" id="code">
+<div class="wrap">
+<h2>Code chia lớp: phụ thuộc chỉ chảy từ ngoài vào trong</h2>
+<p>Router của API mỏng, chỉ gọi service ở tầng <code>application</code>. Tầng <code>domain</code> không phụ thuộc framework nào. Retriever đi qua interface <code>BaseRetriever</code>, nên đổi giữa chạy local và gRPC không cần sửa agent.</p>
+<div class="tree">src/
+├── api/            router FastAPI mỏng, Depends, API key, rate limit
+├── application/    ChatService · SearchService · IngestionService · ConnectorService
+│                   SyncRunner · LineageService · IndexListener (LISTEN)
+├── domain/         lỗi nghiệp vụ, không phụ thuộc framework
+├── rag/            LangGraph agent 9 node, prompt, kiểm tra trích dẫn
+├── retrieval/      BaseRetriever: Hybrid (RRF) · BM25 · reranker · client gRPC
+├── vector_store/   embedding E5 · Qdrant
+├── ingestion/      trích xuất PDF/OCR/DOCX/TXT/ảnh · chunker · chỉ số chất lượng
+├── connectors/     folder · S3 · web, đăng ký trong registry
+├── storage/        PostgreSQL: registry tài liệu, lineage, connector, session
+├── worker/         vòng lặp job trên Postgres
+├── lineage/        phát sự kiện OpenLineage
+├── mcp_server/     MCP server cho Claude Code
+├── rpc/            server gRPC cho chế độ tách retrieval
+└── eval/           benchmark Recall@K, câu hỏi tổng hợp, LLM judge
+alembic/            0001_initial → 0002_lineage → 0003_connectors</div>
+</div>
+</section>
+
+<footer class="band">
+<div class="wrap mute">Vẽ từ mã nguồn repo Agentic_RAG trên nhánh main (sau PR #3). Số benchmark lấy từ lần chạy so sánh trên 102 câu hỏi tổng hợp từ 105 trang của 2 tài liệu.</div>
+</footer>
+
+<script>
+{
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const code=s=>esc(s).replace(/`([^`]+)`/g,'<code>$1</code>');
+
+const svc=[
+['postgres','postgres:16','5432','Metadata, lineage, session, hàng đợi job, kênh NOTIFY'],
+['qdrant','qdrant/qdrant:v1.19.1','6333, 6334','Vector dense của chunk'],
+['s3','chrislusf/seaweedfs:4.58','8333','Kho S3 tương thích chạy local, làm nguồn mẫu cho connector S3'],
+['s3-init','image dự án, chạy một lần','','Tạo bucket `rag-docs` rồi thoát'],
+['migrate','image dự án, `alembic upgrade head`','','Tạo và cập nhật schema rồi thoát; api và worker đợi nó xong'],
+['api','image dự án','8000','FastAPI: hỏi đáp, tìm kiếm, upload, connector, lineage; giữ model embedding, reranker và BM25'],
+['worker','`python -m src.worker`','','Chạy job sync và xoá của connector, theo lịch hoặc theo yêu cầu'],
+['mcp','`python -m src.mcp_server`','127.0.0.1:8765','MCP server cho Claude Code, gọi api qua HTTP'],
+['frontend','nginx + React build','8080','Giao diện web; chuyển `/api/*` sang api'],
+['marquez, marquez-web','marquezproject 0.51.1 (profile lineage)','5000, 3000','Nhận và hiển thị sự kiện OpenLineage'],
+];
+document.getElementById('svc').innerHTML=svc.map(r=>'<tr>'+r.map((c,i)=>'<td>'+(i==0?'<b>'+esc(c)+'</b>':code(c))+'</td>').join('')+'</tr>').join('');
+
+const nodes=[
+[20,30,'0 contextualize','ghép lịch sử hội thoại'],[210,30,'1 router','chitchat hay hỏi tài liệu'],[400,30,'2 expand query','sinh biến thể truy vấn'],
+[590,30,'3 hybrid retrieve','dense + BM25, RRF'],[780,30,'4 rerank','cross-encoder, top 5'],[970,30,'5 grade relevance','LLM chấm đủ / thiếu'],
+[210,140,'trả lời chitchat','kết thúc sớm'],[780,140,'6 rewrite query','dựa trên phần còn thiếu'],
+[970,250,'7 generate','câu trả lời + trích dẫn'],[780,250,'8 validate citations','trích dẫn khớp chunk?'],[590,250,'Trả lời','kèm trích dẫn, kết thúc'],
+[780,358,'9 abstain','từ chối, không bịa']];
+document.getElementById('nodes').innerHTML=nodes.map(([x,y,t,s],i)=>{
+const hot=i==11||i==10;
+return `<rect x="${x}" y="${y}" width="150" height="46" rx="5" fill="${i==11?'var(--pink)':'var(--bg)'}" stroke="${i==10?'#00a86b':'currentColor'}" stroke-width="${hot?2.4:1.6}"/>`+
+`<text x="${x+75}" y="${y+20}" text-anchor="middle" font-size="13" font-weight="800">${esc(t)}</text>`+
+`<text x="${x+75}" y="${y+37}" text-anchor="middle" font-size="11">${esc(s)}</text>`}).join('');
+
+const ingest=[
+['Lưu file và băm SHA-256','File gốc vào volume `data/uploads`. Nếu nội dung trùng với phiên bản đang chạy thì bỏ qua, ghi nhận là skipped.'],
+['Ghi nguồn và mở một lần nạp','Upsert bảng `sources`, tạo dòng `ingestion_runs` (nối với `sync_job_id` nếu từ connector), phát sự kiện OpenLineage START.'],
+['Trích xuất theo trang','PDF số qua PyMuPDF; trang scan qua RapidOCR; DOCX, TXT và ảnh qua extractor riêng. Mọi đoạn văn giữ số trang.'],
+['Chia chunk và gắn phiên bản','Chunker cắt theo độ dài có chồng lấn, giữ metadata trang. Mỗi chunk mang `doc_version` = phiên bản kế tiếp.'],
+['Index vào Qdrant và BM25','Embedding E5 theo lô, upsert vào Qdrant; thêm vào chỉ mục BM25 trong RAM.'],
+['Tính chỉ số chất lượng','Trang rỗng, tỉ lệ trang phải OCR, chunk trùng lặp, chunk quá ngắn; vượt ngưỡng thì sinh cảnh báo. Lưu cùng phiên bản.'],
+['Commit phiên bản','Ghi `document_versions` và `chunks`, đóng `ingestion_runs`, phát OpenLineage COMPLETE, rồi chuyển phiên bản mới thành bản đang dùng (bản cũ vẫn tra lại được).'],
+['Lỗi ở bất kỳ bước nào','Xoá phần đã index dở của phiên bản đó khỏi Qdrant và BM25, đánh dấu run thất bại, phát OpenLineage FAIL. Bản cũ vẫn phục vụ bình thường.'],
+];
+document.getElementById('ingest').innerHTML=ingest.map(([t,d])=>`<li><div><b>${esc(t)}</b>${code(d)}</div></li>`).join('');
+
+const tick=[
+['Đánh dấu job treo','Job không gửi heartbeat quá 300 giây bị chuyển sang failed, để không kẹt hàng đợi khi worker chết giữa chừng.'],
+['Xếp lịch sync đến hạn','Connector có `schedule_minutes` mà đã tới giờ thì tạo job mới trong `sync_jobs`.'],
+['Nhận một job','`SELECT … FOR UPDATE SKIP LOCKED`: nhiều worker chạy song song không bao giờ lấy trùng job.'],
+['Chạy job, gửi heartbeat','Một thread phụ cập nhật heartbeat mỗi 30 giây trong lúc job chạy; kết thúc thì ghi số item added, updated, unchanged, deleted, failed.'],
+];
+const incr=[
+['Liệt kê item trong nguồn','Folder: đường dẫn trong `SOURCES_ROOT`. S3: bucket + prefix, khoá lấy từ biến môi trường do `credentials_env` chỉ định. Web: sitemap hoặc danh sách URL, có giới hạn số trang và khoảng cách giữa request.'],
+['So fingerprint với lần trước','Folder dùng mtime + size, S3 dùng ETag, web dùng ETag/Last-Modified qua GET có điều kiện. Lưu trong `connector_items`.'],
+['Chỉ nạp item mới hoặc đã đổi','Item không đổi được bỏ qua mà không tải về. Item mới hoặc đổi đi qua luồng nạp ở trên.'],
+['Xoá item đã biến mất','Item không còn trong nguồn bị xoá khỏi index. Nếu nguồn bỗng trả về rỗng thì không xoá gì, trừ khi bật `allow_empty`.'],
+['Báo cho API','Xong job thì `NOTIFY index_changed`; API đang `LISTEN` nạp lại BM25 cho đúng tài liệu đó.'],
+];
+document.getElementById('tick').innerHTML=tick.map(([t,d])=>`<li><div><b>${esc(t)}</b>${code(d)}</div></li>`).join('');
+document.getElementById('incr').innerHTML=incr.map(([t,d])=>`<li><div><b>${esc(t)}</b>${code(d)}</div></li>`).join('');
+
+const chain=['messages','answer_retrievals','chunks','document_versions','ingestion_runs','sync_jobs','connectors'];
+document.getElementById('chain').innerHTML=chain.map(c=>`<span>${esc(c)}</span>`).join('<i>→</i>');
+
+const groups=[
+['Hội thoại',['sessions: phiên chat','messages: câu hỏi, câu trả lời','answer_retrievals: chunk nào được dùng cho câu trả lời nào, thứ hạng, có được trích dẫn không']],
+['Tài liệu',['sources: nguồn gốc file (upload, folder, S3, web)','document_versions: mỗi lần nạp là một phiên bản, kèm trạng thái và chỉ số chất lượng','ingestion_runs: một lần nạp, thời điểm, kết quả','chunks: chunk của từng phiên bản']],
+['Connector',['connectors: cấu hình nguồn (không chứa secret)','connector_items: fingerprint từng item đã thấy','sync_jobs: hàng đợi và lịch sử job, heartbeat']],
+];
+document.getElementById('groups').innerHTML=groups.map(([h,l])=>`<div><b>${esc(h)}</b><ul>${l.map(x=>{const [k,...v]=x.split(': ');return `<li><code>${esc(k)}</code>: ${esc(v.join(': '))}</li>`}).join('')}</ul></div>`).join('');
+
+const tools=[
+['search_documents','POST /search'],['ask','POST /query (chờ tối đa 120 giây)'],['list_documents','GET /files'],
+['get_document_versions','GET /documents/{tên}/versions'],['get_lineage','GET /messages/{id}/lineage'],['list_connectors','GET /connectors'],
+['get_sync_job','GET /sync-jobs/{id}'],['sync_connector (tuỳ chọn)','POST /connectors/{id}/sync']];
+document.getElementById('tools').innerHTML=tools.map(([a,b])=>`<tr><td><code>${esc(a)}</code></td><td>${esc(b)}</td></tr>`).join('');
+}
+</script>
+</body>
+</html>
