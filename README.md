@@ -1,6 +1,6 @@
 # Document Q&A Assistant — Chatbot Hỏi Đáp Tài Liệu Kỹ Thuật (Agentic RAG)
 
-Hệ thống Chatbot hỏi đáp tài liệu kỹ thuật chuyên nghiệp ứng dụng kiến trúc **Agentic RAG (Adaptive & Corrective RAG)**, xử lý tài liệu đa định dạng (PDF cả văn bản số và tài liệu scan qua OCR, DOCX, TXT, PNG, JPG, JPEG), hỗ trợ tải lên hàng loạt (batch upload), lưu trữ file gốc bền vững (`data/uploads/`) với cơ chế khử trùng lặp (deduplication), phục vụ tài liệu an toàn trong trình duyệt (safe in-browser file serving), chunking bảo toàn metadata số trang, tìm kiếm tương đồng vector với Qdrant, vòng lặp Agentic RAG với mở rộng truy vấn (query expansion), tự phản chiếu (self-reflection / corrective re-querying), trích dẫn tương tác một chạm mở đúng số trang (`#page={page}`) và cơ chế từ chối (Abstention) chống hallucination triệt để, benchmark định lượng Recall@K, và tách module Retrieval thành microservice qua gRPC.
+Hệ thống Chatbot hỏi đáp tài liệu kỹ thuật chuyên nghiệp ứng dụng kiến trúc **Agentic RAG (Adaptive & Corrective RAG)**, xử lý tài liệu đa định dạng (PDF cả văn bản số và tài liệu scan qua OCR, DOCX, TXT, PNG, JPG, JPEG), hỗ trợ tải lên hàng loạt (batch upload), lưu trữ file gốc bền vững (`data/uploads/`) với cơ chế khử trùng lặp (deduplication), phục vụ tài liệu an toàn trong trình duyệt (safe in-browser file serving), chunking bảo toàn metadata số trang, tìm kiếm tương đồng vector với Qdrant, vòng lặp Agentic RAG với mở rộng truy vấn (query expansion), tự phản chiếu (self-reflection / corrective re-querying), trích dẫn tương tác một chạm mở đúng số trang (`#page={page}`) và cơ chế từ chối (Abstention) chống hallucination triệt để, benchmark định lượng Recall@K, tách module Retrieval thành microservice qua gRPC, và **MCP server** để AI agent như Claude Code tìm kiếm, hỏi đáp có trích dẫn và truy vết lineage trên kho tài liệu.
 
 ---
 
@@ -11,7 +11,7 @@ Hệ thống tuân thủ kiến trúc Clean / Hexagonal Modular Monorepo kết h
 ```
 src/
 ├── domain/         # Lỗi nghiệp vụ (DomainError) — không phụ thuộc framework
-├── application/    # Use-case services: ChatService · IngestionService · SessionService
+├── application/    # Use-case services: ChatService · IngestionService · SessionService · SearchService
 ├── api/            # FastAPI routers mỏng + Depends providers + error handlers
 ├── rag/            # LangGraph Agentic RAG engine (9 node), citation guardrails
 ├── retrieval/      # BaseRetriever port: Hybrid (RRF) · BM25 · Cross-Encoder · gRPC
@@ -19,6 +19,7 @@ src/
 ├── ingestion/      # Extract (PyMuPDF/OCR/DOCX/TXT) · semantic chunker
 ├── storage/        # PostgreSQL: SessionStore · DocumentRegistry · LineageStore · FileArchive
 ├── lineage/        # OpenLineage emitter (Marquez)
+├── mcp_server/     # MCP server cho Claude Code: tool gọi API qua HTTP, không nạp model
 └── eval/           # Benchmark Recall@K · synthetic QA + LLM judge
 alembic/            # Migration schema PostgreSQL (0001 initial → 0002 lineage)
 ```
@@ -26,18 +27,23 @@ alembic/            # Migration schema PostgreSQL (0001 initial → 0002 lineage
 ### Sơ đồ tổng thể hệ thống (System Overview)
 
 ```
-                      +-----------------------------+
-                      |        Client / User        |
-                      |    (React SPA / REST API)   |
-                      +--------------+--------------+
-                                     | HTTP REST
-                                     v
-                      +-----------------------------+
-                      |       FastAPI Gateway       |
+                      +-----------------------------+        +-----------------------------+
+                      |        Client / User        |        |   AI agent (Claude Code)    |
+                      |    (React SPA / REST API)   |        +--------------+--------------+
+                      +--------------+--------------+                       | MCP (streamable HTTP)
+                                     | HTTP REST                            v
+                                     |                       +-----------------------------+
+                                     |                       | MCP server (:8765, loopback)|
+                                     |                       +--------------+--------------+
+                                     |                                      | HTTP REST (/search, /query, ...)
+                                     v                                      |
+                      +-----------------------------+                       |
+                      |       FastAPI Gateway       |<----------------------+
                       | - POST   /api/v1/upload     |
                       | - GET    /api/v1/files      |
                       | - GET    /api/v1/files/{n}  |
                       | - POST   /api/v1/query      |
+                      | - POST   /api/v1/search     |
                       | - GET    /api/v1/sessions   |
                       | - GET    /api/v1/sessions/id|
                       | - DELETE /api/v1/sessions/id|
@@ -226,6 +232,9 @@ OPENAI_API_KEY="your-openai-api-key"
 RETRIEVAL_MODE="local"            # "local" hoặc "grpc"
 GRPC_PORT=50051
 UPLOAD_DIR="data/uploads"          # Thư mục lưu trữ tài liệu gốc
+API_KEY=""                         # Bật xác thực API (X-API-Key); đặt ở đây để service mcp cũng nhận được
+MCP_AUTH_TOKEN=""                  # Token tuỳ chọn cho MCP server (xem 7.3e)
+MCP_ENABLE_WRITE_TOOLS=false       # true để bật tool sync_connector
 ```
 
 ### 4. Đánh giá retrieval trên tài liệu thật
@@ -404,25 +413,81 @@ Tạo connector riêng: `POST /api/v1/connectors` với `kind` là `folder` (`pa
 
 #### 7.3e. Dùng với Claude Code (MCP server)
 
-```bash
-docker compose up -d                                              # gồm service mcp trên 127.0.0.1:8765
-claude mcp add --transport http rag http://localhost:8765/mcp     # chỉ cần làm một lần
-# Nếu đặt MCP_AUTH_TOKEN trong .env:
-claude mcp add --transport http rag http://localhost:8765/mcp --header "Authorization: Bearer $MCP_AUTH_TOKEN"
+Service `mcp` đưa hệ thống RAG thành các tool cho AI agent: Claude Code, hoặc bất kỳ client MCP nào hỗ trợ streamable HTTP. Nó chỉ là lớp mỏng gọi API qua HTTP: không nạp model, và đi qua cùng lớp xác thực, rate limit của API.
+
+```
+Claude Code ──MCP (streamable HTTP)──▶ mcp :8765 ──HTTP REST──▶ api :8000 ──▶ Qdrant / PostgreSQL
 ```
 
-Sau đó hỏi trong Claude Code, ví dụ "tìm trong tài liệu của tôi phần nói về áp suất tối đa", "câu trả lời vừa rồi lấy từ version nào?".
+**1. Chạy stack và kiểm tra**
+```bash
+docker compose up -d --build     # gồm service mcp, chỉ publish trên 127.0.0.1:8765
+docker compose ps mcp            # trạng thái Up
+docker compose logs mcp          # "Uvicorn running on http://0.0.0.0:8765"
+```
+Lần đầu khởi động, API cần một lúc để nạp model. Trong lúc đó tool trả về "API not ready yet (503), retry shortly".
+
+**2. Thêm vào Claude Code (chỉ làm một lần)**
+```bash
+claude mcp add --transport http -s user rag http://localhost:8765/mcp   # -s user: dùng được ở mọi thư mục
+claude mcp list                                                         # rag ... ✔ Connected
+```
+Mở một phiên Claude Code mới, gõ `/mcp` để xem các tool. Muốn gỡ thì chạy `claude mcp remove rag -s user`.
+
+Nếu đặt `MCP_AUTH_TOKEN` trong `.env`, cần `export` biến này trong shell trước, vì shell không tự đọc `.env`:
+```bash
+export MCP_AUTH_TOKEN=...        # cùng giá trị với .env
+claude mcp add --transport http -s user rag http://localhost:8765/mcp --header "Authorization: Bearer $MCP_AUTH_TOKEN"
+```
+
+**3. Hỏi thử trong Claude Code**
+- "Tìm trong tài liệu: áp suất tối đa của máy bơm là bao nhiêu?" → `search_documents`
+- "Hỏi RAG câu đó, rồi cho xem lineage của câu trả lời" → `ask` rồi `get_lineage`
+- "Các nguồn dữ liệu sync lần cuối khi nào, có lỗi không?" → `list_connectors`
 
 | Tool | Làm gì |
 |---|---|
-| `search_documents(query, top_k=5)` | Đoạn tài liệu liên quan nhất (hybrid + rerank, không gọi LLM): tài liệu, trang, version, nội dung (cắt ở 1.500 ký tự) |
-| `ask(question, session_id?)` | Câu trả lời có trích dẫn hoặc từ chối khi thiếu bằng chứng; trả `message_id` để tra lineage |
+| `search_documents(query, top_k=5)` | Đoạn tài liệu liên quan nhất (hybrid + rerank, không gọi LLM): tài liệu, trang, version, điểm, nội dung (cắt ở 1.500 ký tự) |
+| `ask(question, session_id?)` | Câu trả lời có trích dẫn, hoặc từ chối khi thiếu bằng chứng; trả `message_id` để tra lineage và `session_id` để hỏi tiếp |
 | `list_documents()` / `get_document_versions(doc_name)` | Danh sách tài liệu (kèm connector) / các version và trạng thái |
 | `get_lineage(message_id)` | Câu trả lời → chunk → version → ingestion run → sync job / connector |
 | `list_connectors()` / `get_sync_job(job_id)` | Trạng thái nguồn dữ liệu (không bao giờ trả config) / chi tiết một job |
 | `sync_connector(name)` | Chỉ có khi `MCP_ENABLE_WRITE_TOOLS=true`: xếp job sync cho nguồn |
 
-Nếu API bật `API_KEY`, service `mcp` tự gửi kèm khoá đó khi gọi API.
+**Cấu hình** (đặt trong `.env`, rồi chạy `docker compose up -d mcp`):
+
+| Biến | Mặc định | Ý nghĩa |
+|---|---|---|
+| `API_KEY` | trống | Nếu API bật khoá, `mcp` tự gửi kèm. Phải đặt trong `.env`, không chỉ trong `api.environment`, thì service `mcp` mới nhận được |
+| `MCP_AUTH_TOKEN` | trống | Khi đặt, client phải gửi `Authorization: Bearer <token>` |
+| `MCP_ENABLE_WRITE_TOOLS` | `false` | `true` để có tool `sync_connector` |
+
+**Bảo mật:**
+- Chỉ publish trên loopback (`127.0.0.1`).
+- Request có Host lạ bị từ chối với mã 421 (chống DNS rebinding).
+- Tool không bao giờ trả config connector hay secret.
+- Mặc định chỉ có tool đọc.
+
+**Tìm kiếm không gọi LLM qua REST.** Tool `search_documents` dùng endpoint này; bạn cũng có thể gọi trực tiếp:
+```bash
+curl -s -X POST http://localhost:8000/api/v1/search \
+  -H "Content-Type: application/json" \
+  -d '{"query": "áp suất tối đa", "top_k": 3}'
+# {"hits":[{"doc_name":"tài liệu máy bơm.pdf","page_number":65,"version":1,"text":"...","score":0.074}, ...]}
+```
+`top_k` từ 1 đến 20. Index trống thì trả `{"hits": []}`. `score` là điểm rerank, chỉ có ý nghĩa để so thứ hạng giữa các kết quả, không phải xác suất.
+
+**Xử lý lỗi thường gặp**
+
+| Hiện tượng | Cách xử lý |
+|---|---|
+| "API not ready yet (503)" | API đang nạp model, đợi 1–2 phút |
+| "API rejected the API key" | Đặt `API_KEY` trong `.env`, rồi chạy `docker compose up -d mcp` |
+| `claude mcp list` báo không kết nối được | Stack chưa chạy: `docker compose up -d` |
+| HTTP 421 | Gọi bằng `localhost` hoặc `127.0.0.1`, không dùng IP LAN hay tên máy khác |
+| Không thấy tool mới sau khi đổi cấu hình | `docker compose up -d mcp`, rồi mở phiên Claude Code mới |
+
+Khi bật `RATE_LIMIT_RPM`, mọi lời gọi từ `mcp` dùng chung hạn mức của một IP (IP của container).
 
 #### 7.4. Đặt câu hỏi Q&A (Kích hoạt Agentic RAG & Ngữ cảnh Đa lượt)
 Gửi câu hỏi tới hệ thống để thực thi quy trình Agentic RAG (Contextualizer -> Query Expansion -> Corrective Retrieval -> Reflection -> Grounding):
