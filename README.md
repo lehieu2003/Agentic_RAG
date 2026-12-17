@@ -182,6 +182,11 @@ alembic/            # Migration schema PostgreSQL (0001 initial → 0002 lineage
     - API luôn thấy index mới: worker ghi xong thì `NOTIFY index_changed`, API `LISTEN` và nạp lại BM25 cho đúng tài liệu đó.
     - Lineage: mỗi lần sync là job OpenLineage `sync_<connector>`, là parent run của các job `ingest_document` nó sinh ra; `ingestion_runs.sync_job_id` nối câu trả lời về tận lần sync.
 
+13. **MCP server cho Claude Code (Model Context Protocol)**:
+    - Service `mcp` (streamable HTTP, `http://localhost:8765/mcp`) đưa hệ thống RAG thành các tool cho AI client: tìm đoạn tài liệu, hỏi đáp có trích dẫn, xem version, lineage và trạng thái nguồn.
+    - Chỉ là lớp mỏng gọi API qua HTTP (không nạp model); endpoint mới `POST /api/v1/search` cho tìm kiếm không gọi LLM.
+    - Mặc định chỉ có tool đọc; `sync_connector` bật bằng `MCP_ENABLE_WRITE_TOOLS=true`. Chỉ mở trên loopback, chống DNS rebinding, token tuỳ chọn.
+
 ---
 
 ## 3. Cài đặt & Khởi động nhanh (Quickstart)
@@ -396,6 +401,28 @@ curl http://localhost:8000/api/v1/connectors/<id>/jobs             # lịch sử
 ```
 
 Tạo connector riêng: `POST /api/v1/connectors` với `kind` là `folder` (`path` tương đối trong `SOURCES_ROOT`), `s3` (`bucket`, `prefix`, `endpoint_url`, `region`, `credentials_env`) hoặc `web` (`sitemap_url` hoặc `urls`, `max_pages`, `min_interval_s`). **Không bao giờ gửi khoá bí mật trong config**: `credentials_env: "ACME"` nghĩa là worker đọc `ACME_ACCESS_KEY` / `ACME_SECRET_KEY` từ biến môi trường. Trường định danh nguồn (path, bucket, prefix, endpoint, sitemap, urls) không sửa được — xoá rồi tạo lại. `DELETE /api/v1/connectors/<id>` xếp job xoá toàn bộ tài liệu của nguồn. Tài liệu do connector quản lý không thể upload đè hay xoá qua `/files` (409).
+
+#### 7.3e. Dùng với Claude Code (MCP server)
+
+```bash
+docker compose up -d                                              # gồm service mcp trên 127.0.0.1:8765
+claude mcp add --transport http rag http://localhost:8765/mcp     # chỉ cần làm một lần
+# Nếu đặt MCP_AUTH_TOKEN trong .env:
+claude mcp add --transport http rag http://localhost:8765/mcp --header "Authorization: Bearer $MCP_AUTH_TOKEN"
+```
+
+Sau đó hỏi trong Claude Code, ví dụ "tìm trong tài liệu của tôi phần nói về áp suất tối đa", "câu trả lời vừa rồi lấy từ version nào?".
+
+| Tool | Làm gì |
+|---|---|
+| `search_documents(query, top_k=5)` | Đoạn tài liệu liên quan nhất (hybrid + rerank, không gọi LLM): tài liệu, trang, version, nội dung (cắt ở 1.500 ký tự) |
+| `ask(question, session_id?)` | Câu trả lời có trích dẫn hoặc từ chối khi thiếu bằng chứng; trả `message_id` để tra lineage |
+| `list_documents()` / `get_document_versions(doc_name)` | Danh sách tài liệu (kèm connector) / các version và trạng thái |
+| `get_lineage(message_id)` | Câu trả lời → chunk → version → ingestion run → sync job / connector |
+| `list_connectors()` / `get_sync_job(job_id)` | Trạng thái nguồn dữ liệu (không bao giờ trả config) / chi tiết một job |
+| `sync_connector(name)` | Chỉ có khi `MCP_ENABLE_WRITE_TOOLS=true`: xếp job sync cho nguồn |
+
+Nếu API bật `API_KEY`, service `mcp` tự gửi kèm khoá đó khi gọi API.
 
 #### 7.4. Đặt câu hỏi Q&A (Kích hoạt Agentic RAG & Ngữ cảnh Đa lượt)
 Gửi câu hỏi tới hệ thống để thực thi quy trình Agentic RAG (Contextualizer -> Query Expansion -> Corrective Retrieval -> Reflection -> Grounding):

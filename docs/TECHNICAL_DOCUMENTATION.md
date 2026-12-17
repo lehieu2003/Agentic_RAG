@@ -444,6 +444,17 @@ Cùng pipeline với `/query`, nhưng trả về **Server-Sent Events** để UI
 | `POST /api/v1/connectors/{id}/sync` | 202, xếp job sync thủ công (`retry_failed`); 409 khi đang có job hoặc nguồn bị tắt. |
 | `GET /api/v1/connectors/{id}/jobs`, `GET /api/v1/sync-jobs/{id}` | Lịch sử và chi tiết job. |
 
+#### Tìm kiếm không gọi LLM
+| Endpoint | Mô tả |
+|---|---|
+| `POST /api/v1/search` | Body `{query (1..2000 ký tự), top_k (1..20, mặc định 5)}`. Hybrid (dense + BM25, RRF) rồi rerank như `/query`, không gọi LLM. Trả `{hits: [{doc_name, page_number, version, text, score}]}`; index rỗng → `hits: []`; reranker lỗi → giữ thứ tự hybrid. 503 khi retriever chưa sẵn sàng. |
+
+#### MCP server (`src/mcp_server`)
+- Service compose `mcp` chạy `python -m src.mcp_server`: `MCPServer` (SDK `mcp` 2.x) qua streamable HTTP tại `/mcp`, cổng `MCP_PORT` (8765), publish `127.0.0.1:8765` only.
+- `ApiClient` (httpx) gọi `API_BASE_URL` (`http://api:8000`), gửi `X-API-Key` khi có `API_KEY`; timeout 120 s cho `ask`, 30 s cho phần còn lại. Lỗi HTTP/kết nối đổi thành thông báo ngắn ("API unreachable at …", "rate limited, retry later", …), trả về dưới dạng tool error, không lộ traceback.
+- Tool đọc: `search_documents`, `ask`, `list_documents`, `get_document_versions`, `get_lineage`, `list_connectors`, `get_sync_job`. Tool ghi `sync_connector` chỉ đăng ký khi `MCP_ENABLE_WRITE_TOOLS=true`. Đầu ra dạng văn bản gọn; đoạn văn cắt ở 1.500 ký tự; `list_connectors` không trả `config`.
+- Bảo vệ: chống DNS rebinding (chỉ chấp nhận Host `localhost`/`127.0.0.1`), `MCP_AUTH_TOKEN` tuỳ chọn bắt buộc `Authorization: Bearer <token>` (so sánh hằng thời gian).
+
 ### 8.2. Kiến trúc Microservice qua gRPC (`proto/retrieval.proto`)
 Khi chuyển biến môi trường `RETRIEVAL_MODE=grpc`, module Retrieval được tách thành microservice độc lập chạy trên cổng `50051`:
 - Hỗ trợ scale ngang độc lập tầng tính toán nhúng vector.
