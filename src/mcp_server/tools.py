@@ -141,7 +141,7 @@ def build_server(client: ApiClient, enable_write_tools: bool) -> MCPServer:
                 job = c.get("last_job")
                 last = f"last job {job['status']} ({_counts(job.get('counts'))}), id {job['id']}" if job else "never synced"
                 state = "enabled" if c.get("enabled") else "disabled"
-                lines.append(f"- {c['name']} [{c['type']}] {state}, {sched}; {last}")
+                lines.append(f"- {c['name']} [{c['kind']}] {state}, {sched}; {last}")
             return "\n".join(lines)
         return _guard(run)
 

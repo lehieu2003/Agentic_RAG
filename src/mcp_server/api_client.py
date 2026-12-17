@@ -54,5 +54,7 @@ class ApiClient:
             raise ApiError(f"invalid input: {_detail(response)}")
         if status == 429:
             raise ApiError("rate limited, retry later")
+        if status == 503:
+            raise ApiError("API not ready yet (503), retry shortly: models may still be loading")
         detail = _detail(response) if status < 500 else ""
         raise ApiError(f"API error {status}" + (f": {detail}" if detail else ""))
