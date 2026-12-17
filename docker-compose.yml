@@ -179,6 +179,26 @@ services:
         condition: service_completed_successfully
     restart: unless-stopped
 
+  mcp:
+    build: .
+    command: ["python", "-m", "src.mcp_server"]
+    # MCP over streamable HTTP for AI clients (Claude Code): claude mcp add --transport http rag http://localhost:8765/mcp
+    # Published on loopback only; tools call the API over the compose network and load no models.
+    environment:
+      API_BASE_URL: http://api:8000
+      API_KEY: ${API_KEY:-}
+      MCP_AUTH_TOKEN: ${MCP_AUTH_TOKEN:-}
+      MCP_ENABLE_WRITE_TOOLS: ${MCP_ENABLE_WRITE_TOOLS:-false}
+    ports:
+      - "127.0.0.1:8765:8765"
+    # The image's healthcheck probes the API on :8000, which this service does not serve.
+    healthcheck:
+      disable: true
+    depends_on:
+      api:
+        condition: service_started
+    restart: unless-stopped
+
   frontend:
     build: ./frontend
     ports:

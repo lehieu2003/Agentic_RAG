@@ -14,6 +14,7 @@ from src.application.chat_service import ChatService
 from src.application.ingestion_jobs import IngestionJobStore
 from src.application.ingestion_service import IngestionService
 from src.application.lineage_service import LineageService
+from src.application.search_service import SearchService
 from src.application.session_service import SessionService
 from src.config import settings
 from src.rag.agent import AgenticRAG
@@ -87,6 +88,18 @@ def get_chat_service(request: Request) -> ChatService:
         agent=agent,
         session_store=get_session_store(request),
         default_top_k=settings.rerank_top_k,
+    )
+
+
+def get_search_service(request: Request) -> SearchService:
+    """Assemble retrieval-only search from the wired retriever and reranker."""
+    retriever = getattr(request.app.state, "retriever", None)
+    if retriever is None:
+        raise HTTPException(status_code=503, detail="RAG system not initialized.")
+    return SearchService(
+        retriever=retriever,
+        reranker=getattr(request.app.state, "reranker", None),
+        candidate_pool_size=settings.candidate_pool_size,
     )
 
 

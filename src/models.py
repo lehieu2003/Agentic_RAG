@@ -132,6 +132,27 @@ class Citation(BaseModel):
     page_number: int = Field(..., ge=1)
 
 
+class SearchRequest(BaseModel):
+    """Retrieval-only search request."""
+
+    query: str = Field(..., min_length=1, max_length=2000, description="Câu truy vấn")
+    top_k: int = Field(default=5, ge=1, le=20, description="Số đoạn trả về sau rerank")
+
+
+class SearchHit(BaseModel):
+    """One ranked passage."""
+
+    doc_name: str
+    page_number: int
+    version: Optional[int] = None
+    text: str
+    score: float
+
+
+class SearchResponse(BaseModel):
+    hits: List[SearchHit] = Field(default_factory=list)
+
+
 class QARequest(BaseModel):
     """Incoming user question request."""
 

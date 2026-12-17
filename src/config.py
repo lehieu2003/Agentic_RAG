@@ -66,6 +66,12 @@ class Settings(BaseSettings):
     # When set, /api/v1 business routes require the X-API-Key header
     # (or an "Authorization: Bearer <key>" header) matching this value.
     api_key: str = ""
+
+    # MCP server (src/mcp_server): talks to the API over HTTP.
+    api_base_url: str = "http://api:8000"
+    mcp_enable_write_tools: bool = False
+    mcp_auth_token: str = ""
+    mcp_port: int = 8765
     # Per-file upload cap in megabytes; 0 disables the limit.
     max_upload_mb: float = 50
     # Requests per minute per client IP on /api/v1 (0 = disabled).
