@@ -6,7 +6,7 @@ Hệ thống Chatbot hỏi đáp tài liệu kỹ thuật chuyên nghiệp ứng
 
 ## 1. Kiến trúc hệ thống (Architecture)
 
-> Sơ đồ chi tiết (service Docker, luồng hỏi đáp LangGraph, luồng nạp tài liệu, worker, lineage, MCP): mở [docs/architecture.html](docs/architecture.html) bằng trình duyệt sau khi clone repo.
+> **Xem sơ đồ kiến trúc chi tiết:** https://lehieu2003.github.io/Agentic_RAG/architecture.html (service Docker, luồng hỏi đáp LangGraph, luồng nạp tài liệu, worker, lineage, MCP). Mã nguồn trang: [docs/architecture.html](docs/architecture.html).
 
 Hệ thống là một **modular monolith**: một codebase, một Docker image và một database PostgreSQL dùng chung, chạy thành vài process (`api`, `worker`, `mcp`). Đây không phải kiến trúc microservices. Ở quy mô này, dùng chung database giúp mỗi job ghi kết quả và lineage trong cùng một nơi, và không phải vận hành nhiều hệ thống. Riêng tầng Retrieval có thể tách ra chạy độc lập qua gRPC (mục 4). Code theo kiến trúc Clean / Hexagonal kết hợp quy trình **Agentic RAG Loop**. Backend được phân tầng với nguyên tắc dependency chỉ chảy từ ngoài vào trong (API → Application → Domain):
 
