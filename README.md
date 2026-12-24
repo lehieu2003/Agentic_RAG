@@ -1,6 +1,6 @@
 # Document Q&A Assistant — Chatbot Hỏi Đáp Tài Liệu Kỹ Thuật (Agentic RAG)
 
-Hệ thống Chatbot hỏi đáp tài liệu kỹ thuật chuyên nghiệp ứng dụng kiến trúc **Agentic RAG (Adaptive & Corrective RAG)**, xử lý tài liệu đa định dạng (PDF cả văn bản số và tài liệu scan qua OCR, DOCX, TXT, PNG, JPG, JPEG), hỗ trợ tải lên hàng loạt (batch upload), lưu trữ file gốc bền vững (`data/uploads/`) với cơ chế khử trùng lặp (deduplication), phục vụ tài liệu an toàn trong trình duyệt (safe in-browser file serving), chunking bảo toàn metadata số trang, tìm kiếm tương đồng vector với Qdrant, vòng lặp Agentic RAG với mở rộng truy vấn (query expansion), tự phản chiếu (self-reflection / corrective re-querying), trích dẫn tương tác một chạm mở đúng số trang (`#page={page}`) và cơ chế từ chối (Abstention) chống hallucination triệt để, benchmark định lượng Recall@K, tách module Retrieval thành microservice qua gRPC, và **MCP server** để AI agent như Claude Code tìm kiếm, hỏi đáp có trích dẫn và truy vết lineage trên kho tài liệu.
+Hệ thống Chatbot hỏi đáp tài liệu kỹ thuật chuyên nghiệp ứng dụng kiến trúc **Agentic RAG (Adaptive & Corrective RAG)**, xử lý tài liệu đa định dạng (PDF cả văn bản số và tài liệu scan qua OCR, DOCX, TXT, PNG, JPG, JPEG), hỗ trợ tải lên hàng loạt (batch upload), lưu trữ file gốc bền vững (`data/uploads/`) với cơ chế khử trùng lặp (deduplication), phục vụ tài liệu an toàn trong trình duyệt (safe in-browser file serving), chunking bảo toàn metadata số trang, tìm kiếm tương đồng vector với Qdrant, vòng lặp Agentic RAG với mở rộng truy vấn (query expansion), tự phản chiếu (self-reflection / corrective re-querying), trích dẫn tương tác một chạm mở đúng số trang (`#page={page}`) và cơ chế từ chối (Abstention) chống hallucination triệt để, benchmark định lượng Recall@K, tuỳ chọn tách tầng Retrieval ra server gRPC riêng, và **MCP server** để AI agent như Claude Code tìm kiếm, hỏi đáp có trích dẫn và truy vết lineage trên kho tài liệu.
 
 ---
 
@@ -8,7 +8,7 @@ Hệ thống Chatbot hỏi đáp tài liệu kỹ thuật chuyên nghiệp ứng
 
 > Sơ đồ chi tiết (service Docker, luồng hỏi đáp LangGraph, luồng nạp tài liệu, worker, lineage, MCP): mở [docs/architecture.html](docs/architecture.html) bằng trình duyệt sau khi clone repo.
 
-Hệ thống tuân thủ kiến trúc Clean / Hexagonal Modular Monorepo kết hợp quy trình **Agentic RAG Loop**. Backend được phân tầng với nguyên tắc dependency chỉ chảy từ ngoài vào trong (API → Application → Domain):
+Hệ thống là một **modular monolith**: một codebase, một Docker image và một database PostgreSQL dùng chung, chạy thành vài process (`api`, `worker`, `mcp`). Đây không phải kiến trúc microservices. Ở quy mô này, dùng chung database giúp mỗi job ghi kết quả và lineage trong cùng một nơi, và không phải vận hành nhiều hệ thống. Riêng tầng Retrieval có thể tách ra chạy độc lập qua gRPC (mục 4). Code theo kiến trúc Clean / Hexagonal kết hợp quy trình **Agentic RAG Loop**. Backend được phân tầng với nguyên tắc dependency chỉ chảy từ ngoài vào trong (API → Application → Domain):
 
 ```
 src/
@@ -631,7 +631,7 @@ Phản hồi mẫu:
 
 ---
 
-## 4. Chạy với gRPC Service (Microservice Mode)
+## 4. Tách Retrieval ra server gRPC (tuỳ chọn)
 
 Khi bạn muốn tách tầng Retrieval thành một process / service độc lập:
 

@@ -42,7 +42,7 @@ Trong môi trường kỹ thuật, sản xuất và công nghiệp, các tài li
 - **Hợp nhất điểm số:** Reciprocal Rank Fusion (RRF, $k=60$).
 - **LLM Engine:** Google Gemini (`gemini-3.5-flash-lite`, fallback `gemini-flash-lite-latest`) hoặc OpenAI (`gpt-4o-mini`).
 - **Framework đồ thị tác tử:** LangGraph v2 (`StateGraph`).
-- **Giao diện:** React SPA Dark Minimalist (Obsidian theme), FastAPI REST, gRPC microservice.
+- **Giao diện:** React SPA Dark Minimalist (Obsidian theme), FastAPI REST, MCP server cho AI agent, tuỳ chọn tách Retrieval ra server gRPC.
 
 ---
 
@@ -584,5 +584,5 @@ Kiến trúc **Agentic RAG v2** trong dự án đã giải quyết toàn diện 
 1. **Chính xác tuyệt đối:** Loại bỏ triệt để ảo giác thông qua vòng lặp kiểm định trích dẫn và cơ chế từ chối có chủ đích.
 2. **Khả năng thích ứng cao:** Tự sửa đổi truy vấn khi tài liệu bị thiếu thông tin hoặc khi văn bản quét OCR bị mờ/mất dấu.
 3. **Trải nghiệm trực quan:** Người dùng kiểm tra được số trang và mở ngay trang tài liệu gốc chỉ với 1 click chuột.
-4. **Kiến trúc bền vững:** Module hóa cao, sẵn sàng mở rộng quy mô từ ứng dụng đơn lẻ lên kiến trúc Microservices phân tán.
+4. **Kiến trúc bền vững:** Modular monolith chia lớp rõ ràng (API → Application → Domain), chạy thành các process `api`, `worker`, `mcp` dùng chung PostgreSQL; tầng Retrieval đi qua interface `BaseRetriever` nên tách ra server gRPC được mà không sửa agent.
 
